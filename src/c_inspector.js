@@ -27,12 +27,13 @@ function allTypes(){const s=new Set();model.nodes.filter(n=>n.type==='source').f
 const blankish=v=>v===''||v==null;
 
 function renderInspector(){
-  const I=$('#insp');I.innerHTML='';I.classList.toggle('code',inspTab==='code');
+  const I=$('#insp');I.innerHTML='';const selN=sel&&sel.kind==='node'?node(sel.id):null;I.classList.toggle('code',inspTab==='code'||!!(selN&&selN.type==='custom'));
   const head=h('div',{class:'ihead'});I.appendChild(head);const body=h('div',{class:'ibody'});I.appendChild(body);
   const title=h('div',{class:'ititle'});head.appendChild(title);
   let obj=null,kind='',chip='';
   if(!sel){obj=model;chip='model';}
-  else if(sel.kind==='node'){obj=node(sel.id);if(!obj){sel=null;return renderInspector();}chip={source:'arrivals',station:'station',delay:'delay',sink:'exit'}[obj.type];}
+  else if(sel.kind==='node'){obj=node(sel.id);if(!obj){sel=null;return renderInspector();}chip={source:'arrivals',station:'station',delay:'delay',custom:'python',sink:'exit'}[obj.type];}
+  else if(sel.kind==='pool'){obj=poolById(sel.id);if(!obj){sel=null;return renderInspector();}chip='resource';}
   else{obj=model.edges.find(e=>e.id===sel.id);if(!obj){sel=null;return renderInspector();}chip='route';}
   if(sel&&sel.kind==='edge'){title.appendChild(h('div',{style:'flex:1;font-size:16px;font-weight:700'},esc(node(obj.from)?.name||'?')+' &rarr; '+esc(node(obj.to)?.name||'?')));}
   else{const ni=h('input',{type:'text'});ni.value=obj.name||'';ni.oninput=()=>{obj.name=ni.value;onEdit();};title.appendChild(ni);}
@@ -42,6 +43,7 @@ function renderInspector(){
   if(inspTab==='code'){drawCode(body);return;}
   if(!sel)return modelSetup(body);
   if(sel.kind==='edge')return edgeSetup(body,obj);
+  if(sel.kind==='pool')return poolSetup(body,obj);
   nodeSetup(body,obj);
 }
 
@@ -55,6 +57,57 @@ function modelSetup(B){
   const c=h('input',{type:'text',placeholder:'06:30'});c.value=S.clockStart||'';c.oninput=()=>{S.clockStart=c.value;saveLocal();if(anim)drawFrame(anim.t,true);};F(g,'Clock starts at',c);
   B.appendChild(h('div',{class:'note',style:'margin-top:12px'},'Times are in minutes. Click any block or arrow to edit it, or open SimPy code to read the model as Python.'));
 }
+
+const isZeroDist=d=>!d||(d.type==='constant'&&!(+d.value>0));
+function poolSetup(B,p){
+  p.breaks=p.breaks||{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0};
+  const g=h('div',{class:'grp',style:'border:0;padding-top:4px'});B.appendChild(g);
+  F(g,'How many',numIn(p,'count',{min:1,int:true,blank:1}));
+  const users=model.nodes.filter(n=>n.type==='station'&&n.staff&&n.staff.pool===p.id);
+  const u=h('div',{class:'grp'});B.appendChild(u);u.appendChild(h('div',{class:'gl'},'Staffs these stations'));
+  if(!users.length)u.appendChild(h('div',{class:'note',style:'margin:0'},'None yet. Select a station and choose this resource under "Staffed by".'));
+  users.forEach(n=>{const r=h('div',{class:'o'});const sp=h('span',{},esc(n.name)+(+n.staff.units>1?` <em class="chip">${n.staff.units} each</em>`:''));sp.onclick=()=>select({kind:'node',id:n.id});r.appendChild(sp);u.appendChild(r);});
+  const o=h('div',{class:'grp'});B.appendChild(o);o.appendChild(h('div',{class:'gl'},'Options'));
+  const wk=!isZeroDist(p.walk);
+  option(o,'Walk time',wk,wk?distLabel(p.walk)+' min each way':'',b=>{distEditor(b,p,'walk','Minutes between the pool and a station, each way');b.appendChild(h('div',{class:'note'},'Soldiers wait while a grader walks over, and the grader is unavailable while walking back. Handing off at the same station takes no walk.'));},v=>{p.walk=v?{type:'uniform',min:0.5,max:1.5}:{type:'constant',value:0};});
+  const br=p.breaks;option(o,'Breaks',br.enabled,br.enabled?`${br.duration} min every ${br.every||'-'}`:'',b=>{F(b,'First break at',numIn(br,'first',{min:0}));F(b,'Repeat every',numIn(br,'every',{min:0,ph:'once'}));F(b,'Break length',numIn(br,'duration',{min:0}));F(b,'How many at a time',numIn(br,'servers',{min:1,int:true,blank:1}));F(b,'Stagger (min)',numIn(br,'stagger',{min:0}));
+    b.appendChild(h('div',{class:'note'},'A unit finishes its current soldier, then goes on break.'));},v=>{br.enabled=v;});
+  B.appendChild(h('div',{class:'note',style:'margin-top:10px'},'Gold cells are idle units waiting in the pool. When a station borrows one, it travels with the soldier and the cell empties until it comes back.'));
+}
+
+// stations downstream of n (for "Hold until")
+function downstream(n){const seen=new Set(),st=model.edges.filter(e=>e.from===n.id).map(e=>e.to);while(st.length){const x=st.pop();if(seen.has(x)||x===n.id)continue;seen.add(x);model.edges.filter(e=>e.from===x).forEach(e=>st.push(e.to));}return model.nodes.filter(m=>seen.has(m.id));}
+
+function customSetup(B,n){
+  const top=h('div',{class:'codebar'});top.appendChild(h('div',{class:'note'},'Write what happens to a soldier here as a SimPy step. It runs exactly as written.'));B.appendChild(top);
+  const wrap=h('div',{class:'ced'});const pre=h('pre',{class:'code'});const ta=h('textarea',{spellcheck:'false',autocapitalize:'off',autocomplete:'off',wrap:'off','aria-label':'Python code'});
+  ta.value=n.code||'';wrap.append(pre,ta);B.appendChild(wrap);
+  const msg=h('div',{class:'cmsg'});B.appendChild(msg);
+  let bad=0,timer=null;
+  const paint=()=>{const src=ta.value;pre.innerHTML=hl(src+'\n').split('\n').slice(0,-1).map((l,i)=>`<span class="ln${i+1===bad?' err':''}" data-n="${i+1}">${l||' '}</span>`).join('');};
+  const show=(line,text,kind)=>{bad=line;msg.className='cmsg'+(kind?' '+kind:'');msg.textContent=text;paint();};
+  const check=async()=>{const r=await checkSyntax(ta.value);if(ta.value!==n.code)return;if(r){const [ln,...m]=r.split('|');show(+ln,`Line ${ln}: ${m.join('|')}`,'err');}else if(!/^def\s+step\s*\(/m.test(ta.value))show(0,'Define a function called step(s).','err');else show(0,'');};
+  if(runError&&runError.node===n.id)show(runError.line,runError.msg,'err');else{paint();check();}
+  ta.addEventListener('input',()=>{n.code=ta.value;bad=0;msg.textContent='';msg.className='cmsg';paint();onEditQuiet();clearTimeout(timer);timer=setTimeout(check,500);});
+  ta.addEventListener('keydown',ev=>{const v=ta.value,a=ta.selectionStart,z=ta.selectionEnd;
+    if(ev.key==='Tab'){ev.preventDefault();if(ev.shiftKey){const ls=v.lastIndexOf('\n',a-1)+1;if(v.slice(ls,ls+4)==='    '){ta.value=v.slice(0,ls)+v.slice(ls+4);ta.selectionStart=ta.selectionEnd=Math.max(ls,a-4);}}
+      else{ta.setRangeText('    ',a,z,'end');}ta.dispatchEvent(new Event('input'));}
+    else if(ev.key==='Enter'){ev.preventDefault();const ls=v.lastIndexOf('\n',a-1)+1;const line=v.slice(ls,a);let ind=(/^ */.exec(line)[0]);if(/:\s*(#.*)?$/.test(line))ind+='    ';ta.setRangeText('\n'+ind,a,z,'end');ta.dispatchEvent(new Event('input'));}});
+  const cs=h('details',{class:'cheat'});cs.innerHTML=`<summary>What can I use here?</summary><table>
+<tr><td><code>yield env.timeout(t)</code></td><td>wait t minutes</td></tr>
+<tr><td><code>rng.uniform(a, b)</code>, <code>rng.expovariate(1 / mean)</code>, <code>rng.random()</code></td><td>random numbers from this block's own stream</td></tr>
+<tr><td><code>return next_block(s)</code></td><td>follow this block's arrows (weights, soldier types)</td></tr>
+<tr><td><code>return go(s, "Block name")</code></td><td>take the arrow to that block</td></tr>
+<tr><td><code>return leave(s)</code></td><td>the soldier leaves the system here</td></tr>
+<tr><td><code>s.type</code>, <code>s.heat</code>, <code>s.id</code>, <code>s.arrive</code>, <code>s.nogo</code></td><td>what the soldier carries</td></tr>
+<tr><td><code>s.attr["name"] = value</code></td><td>your own attribute, saved in the soldiers CSV</td></tr>
+<tr><td><code>record("name", value)</code></td><td>tally a value; Results shows its mean and CI</td></tr>
+<tr><td><code>units = yield from pools["graders"].seize(s, 1)</code><br><code>pools["graders"].release(s, units)</code></td><td>borrow and return a shared resource</td></tr>
+<tr><td><code>env.now</code>, <code>stations["mdl"].nq</code></td><td>the clock, a station's queue length</td></tr>
+</table><div class="note">A step without <code>yield</code> takes no time. Python's standard library can be imported.</div>`;
+  B.appendChild(cs);
+}
+function onEditQuiet(){changed();render();}
 
 function edgeSetup(B,e){
   const g=h('div',{class:'grp',style:'border:0;padding-top:4px'});B.appendChild(g);
@@ -83,6 +136,12 @@ function nodeSetup(B,n){
     drawT();}
   if(n.type==='station'){
     F(g,n.batch&&n.batch.enabled?'Batch servers':'Lanes (servers)',numIn(n,'servers',{min:1,int:true,blank:1}));
+    if(!(n.batch&&n.batch.enabled)&&(model.pools||[]).length){
+      n.staff=n.staff||{pool:'',units:1,until:''};const sf=n.staff;
+      F(g,'Staffed by',selIn(sf,'pool',[['','Its own lanes only'],...model.pools.map(p=>[p.id,p.name+' (shared)'])],()=>renderInspector()));
+      if(sf.pool){const pr=h('div',{class:'params'});const p1=h('label',{class:'pin'},'Units needed');p1.appendChild(numIn(sf,'units',{min:1,int:true,blank:1}));pr.appendChild(p1);
+        const p2=h('label',{class:'pin',style:'flex:2'},'Back to the pool');p2.appendChild(selIn(sf,'until',[['','after each soldier'],['@busy','when no one is waiting here'],...downstream(n).map(m=>[m.id,'when the soldier reaches '+m.name])],()=>renderInspector()));pr.appendChild(p2);g.appendChild(pr);
+        g.appendChild(h('div',{class:'note',style:'margin:2px 0 0'},sf.until==='@busy'?'Graders stay at this station while anyone is waiting here, then go back. Other stations may wait longer.':'A soldier takes a lane, then waits for a free unit. Lanes limit how many can test at once; the pool limits how many graders there are.'));}}
     distEditor(B,n,'service','Service time per soldier');
     const o=h('div',{class:'grp'});B.appendChild(o);o.appendChild(h('div',{class:'gl'},'Options'));
     const cap=!blankish(n.queueCap);
@@ -95,13 +154,14 @@ function nodeSetup(B,n){
       F(b,'Graders at a time',numIn(br,'servers',{min:1,int:true,blank:1}));F(b,'Stagger (min)',numIn(br,'stagger',{min:0}));
       b.appendChild(h('div',{class:'note'},'A grader finishes the current soldier, then that lane closes for the break.'));},v=>{br.enabled=v;});
     const bt=n.batch;
-    option(o,'Batch start',bt.enabled,bt.enabled?`${bt.min} to ${bt.max}${blankish(bt.timeout)?'':', '+bt.timeout+' min'}`:'',b=>{
+    if(!(n.staff&&n.staff.pool))option(o,'Batch start',bt.enabled,bt.enabled?`${bt.min} to ${bt.max}${blankish(bt.timeout)?'':', '+bt.timeout+' min'}`:'',b=>{
       const pr=h('div',{class:'params'});[['min','Start at (a)'],['max','At most (b)'],['timeout','Or after (min)']].forEach(([k,l])=>{const p=h('label',{class:'pin'},l);p.appendChild(numIn(bt,k,{min:k==='timeout'?0:1,int:k!=='timeout',ph:k==='timeout'?'never':''}));pr.appendChild(p);});b.appendChild(pr);
       F(b,'Timing',selIn(bt,'mode',[['individual','Each soldier own time (mass start)'],['common','One time for the batch']]));
       b.appendChild(h('div',{class:'note'},'A batch starts when a soldiers are waiting (up to b), or when the first has waited the time limit.'));},v=>{bt.enabled=v;});
   }
   if(n.type==='delay'){distEditor(B,n,'delay','Delay time');g.appendChild(h('div',{class:'note',style:'margin:0'},'No capacity limit. Use for rest, transitions and warm-up.'));}
   if(n.type==='sink'){g.appendChild(h('div',{class:'note'},'Soldiers leave the system here and their time in system is recorded.'));}
+  if(n.type==='custom'){g.remove();customSetup(B,n);}
   if(n.type!=='sink'){const outs=model.edges.filter(e=>e.from===n.id);const r=h('div',{class:'grp outs'});B.appendChild(r);r.appendChild(h('div',{class:'gl'},'Routes out'));
     if(!outs.length)r.appendChild(h('div',{class:'issue warn'},'No route out. Drag from the dot on the right edge of this block.'));
     outs.forEach(e=>{const row=h('div',{class:'o'});const sp=h('span',{},'&rarr; '+esc(node(e.to)?.name||'?')+(e.cond&&e.cond!=='any'?` <em class="chip">${esc(e.cond==='type'?e.ctype:e.cond)}</em>`:''));sp.onclick=()=>select({kind:'edge',id:e.id});
@@ -124,6 +184,7 @@ function drawCode(target){
   const g=CG.gen(model);let src='',mark=null,note='';
   if(sel&&sel.kind==='node'){src=g.blocks[sel.id]||'';note='This is the code that runs for this block. It updates as you edit.';}
   else if(sel&&sel.kind==='edge'){const e=model.edges.find(x=>x.id===sel.id);src=g.blocks[e.from]||'';const to=JSON.stringify(g.keys[e.to]);mark=l=>l.includes(to)&&/return|walk/.test(l);note='Routing lives in the block the arrow leaves. Highlighted lines are this arrow.';}
+  else if(sel&&sel.kind==='pool'){src=(g.poolCode[sel.id]||[]).join('\n');note='A shared resource is a SimPy Resource that any station can borrow from.';}
   else if(showRuntime){src=$('#runtime-src').textContent.trim();note='Runtime library shared by every model: statistics, event log, batch rule.';}
   else{src=g.modelCode;note='The whole model. Export adds the runtime library and a main block.';}
   const bar=h('div',{class:'codebar'});bar.appendChild(h('div',{class:'note'},note));
@@ -140,10 +201,21 @@ function checkModel(){
   if(!N.some(n=>n.type==='source'))iss.push(['err','Add an Arrivals block.']);
   if(!N.some(n=>n.type==='sink'))iss.push(['warn','Add an Exit block.']);
   for(const n of N){if(n.type==='sink')continue;const outs=model.edges.filter(e=>e.from===n.id);
-    if(!outs.length)iss.push(['err',`"${n.name}" has no route out.`]);
+    if(!outs.length&&n.type==='custom'){if(!/leave\(/.test(n.code||''))iss.push(['warn',`"${n.name}" has no arrows out, so its code must call leave(s).`]);}
+    else if(!outs.length)iss.push(['err',`"${n.name}" has no route out.`]);
     else if(!outs.some(e=>(e.cond||'any')==='any'||e.cond==='type'))iss.push(['err',`"${n.name}" has no normal route out.`]);
     const types=outs.filter(e=>e.cond==='type');
     if(types.length&&!outs.some(e=>(e.cond||'any')==='any')){for(const t of allTypes())if(!types.some(e=>e.ctype===t))iss.push(['warn',`Soldier type "${t}" has no route out of "${n.name}".`]);}}
   const seen=new Set(),st=N.filter(n=>n.type==='source').map(n=>n.id);while(st.length){const x=st.pop();if(seen.has(x))continue;seen.add(x);model.edges.filter(e=>e.from===x).forEach(e=>st.push(e.to));}
   N.filter(n=>!seen.has(n.id)).forEach(n=>iss.push(['warn',`"${n.name}" can't be reached.`]));
+  const P=model.pools||[];
+  for(const n of N){
+    if(n.type==='custom'&&!/^def\s+step\s*\(/m.test(n.code||''))iss.push(['err',`"${n.name}" needs a function called step(s).`]);
+    if(n.type!=='station'||!n.staff||!n.staff.pool||(n.batch&&n.batch.enabled))continue;
+    const p=P.find(x=>x.id===n.staff.pool);if(!p){iss.push(['err',`"${n.name}" is staffed by a resource that no longer exists.`]);continue;}
+    if((+n.staff.units||1)>(+p.count||1))iss.push(['err',`"${n.name}" needs ${n.staff.units} ${p.name} but there are only ${p.count}. Soldiers would wait forever.`]);
+    if(n.staff.until==='@busy'){}
+    else if(n.staff.until&&!downstream(n).some(m=>m.id===n.staff.until))iss.push(['warn',`"${n.name}" keeps ${p.name} until a block soldiers can't reach from there.`]);
+    else if(n.staff.until){const dn=downstream(n);const mid=N.filter(m=>m!==n&&m.type==='station'&&m.staff&&m.staff.pool===p.id&&dn.some(d=>d.id===m.id)&&(m.id===n.staff.until?false:downstream(m).some(d=>d.id===n.staff.until)));
+      if(mid.length)iss.push(['warn',`Soldiers keep ${p.name} from "${n.name}" and need more at "${mid[0].name}" on the way. With a small pool that can deadlock.`]);}}
   return iss;}

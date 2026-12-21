@@ -9,7 +9,7 @@ js = ''.join((SRC / f).read_text() + '\n' for f in ORDER)
 rt = (SRC / "runtime.py").read_text()
 whl = base64.b64encode(next((ROOT / "vendor").glob("simpy-*.whl")).read_bytes()).decode()
 assert '</script>' not in rt and '</script>' not in js
-out = ((SRC / "shell.html").read_text()
+out = ((SRC / "shell.html").read_text().replace('__VERSION__', VERSION)
        .replace('/*__RUNTIME__*/', rt)
        .replace('/*__JS__*/', js.replace('__SIMPY_B64__', whl).replace('__VERSION__', VERSION)))
 (ROOT / "dist").mkdir(exist_ok=True)

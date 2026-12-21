@@ -10,6 +10,7 @@ env = None        # simpy.Environment for the current replication
 R = None          # dict of random-number streams, one per element (+ "route")
 sim = None        # Sim object: log + system statistics
 stations = None   # dict of Station objects for the current replication
+pools = None      # dict of Pool objects (shared resources) for the current replication
 
 
 class Soldier:
@@ -18,6 +19,23 @@ class Soldier:
         self.id, self.source, self.heat, self.type, self.tidx = sid, source, heat, stype, tidx
         self.arrive, self.exit, self.sink, self.how = now, None, '', ''
         self.wait, self.svc, self.attempts, self.nogo = {}, {}, {}, []
+        self.attr = {}     # your own attributes, set in Custom blocks; exported to CSV
+        self.at = None     # key of the block the soldier is in now
+        self.held = []     # shared-resource units carried to a later block: (pool, units, until)
+
+    def hold(self, pool, units, until):
+        """Keep `units` of `pool` until this soldier reaches block `until`."""
+        self.held.append((pool, units, until))
+
+    def release_held(self, where=None):
+        """Give back units held until block `where` (all of them when where is None)."""
+        keep = []
+        for pool, units, until in self.held:
+            if where is None or until == where:
+                pool.release(self, units)
+            else:
+                keep.append((pool, units, until))
+        self.held = keep
 
 
 class Sim:
@@ -25,6 +43,7 @@ class Sim:
     def __init__(self, nodes, seed, rep, run_length, warmup, log_on, log_cap=250000):
         self.env = simpy.Environment()
         base = int(seed) * 1000003 + int(rep) * 7919
+        self.base = base
         self.R = {k: random.Random(base + 101 * (i + 1)) for i, k in enumerate(nodes)}
         self.R['route'] = random.Random(base + 17)
         self.idx = {k: i for i, k in enumerate(nodes)}
@@ -33,6 +52,9 @@ class Sim:
         self.soldiers, self.n, self.area, self.last = [], 0, 0.0, 0.0
         self.open_sources = 0
         self.all_done = self.env.event()
+        self.npools = 0
+        self.custom = set()      # keys of Custom blocks (logged like a delay for animation)
+        self.tallies = {}        # record(name, value) observations after warm-up
 
     def log(self, *row):
         if self.log_on and len(self.rows) < self.log_cap:
@@ -70,6 +92,7 @@ class Sim:
         """Soldier leaves the system (exit, balk with nowhere to go, or dead end)."""
         self.log(self.env.now, 6, s.id, self.idx[key])
         s.exit, s.sink, s.how = self.env.now, sink, how
+        s.release_held()
         self._acc(); self.n -= 1
         self._check_done()
 
@@ -85,6 +108,8 @@ class Sim:
         end, W = self.env.now, self.W
         for st in stations.values():
             st.acc()
+        for p in pools.values():
+            p.acc()
         self._acc()
         span = max(end - W, 1e-9)
         sts = [st.summary(span) for st in stations.values()]
@@ -104,7 +129,14 @@ class Sim:
                  'wait': {k: round(v, 4) for k, v in s.wait.items()},
                  'svc': {k: round(v, 4) for k, v in s.svc.items()}, 'nogo': '|'.join(s.nogo)}
                 for s in self.soldiers]
-        return {'summary': summary, 'stations': sts, 'entities': ents, 'log': self.rows}
+        for e, s in zip(ents, self.soldiers):
+            e['attr'] = {k: (v if isinstance(v, (int, float, str, bool)) or v is None else str(v)) for k, v in s.attr.items()}
+        recs = {k: {'n': len(v), 'mean': statistics.fmean(v) if v else 0.0,
+                    'sd': statistics.stdev(v) if len(v) > 1 else 0.0,
+                    'min': min(v) if v else 0.0, 'max': max(v) if v else 0.0}
+                for k, v in self.tallies.items()}
+        return {'summary': summary, 'stations': sts, 'pools': [p.summary(span) for p in pools.values()],
+                'records': recs, 'entities': ents, 'log': self.rows}
 
 
 def walk(s, frm, to, edge, t):
@@ -118,8 +150,59 @@ def walk(s, frm, to, edge, t):
 def soldier(s, where, steps):
     """A soldier's whole life: run each element's step until one returns None."""
     while where is not None:
-        r = steps[where](s)
-        where = (yield from r) if hasattr(r, 'send') else r
+        s.at = where
+        s.release_held(where)          # hand back shared units held "until" this block
+        if where in sim.custom:
+            sim.delay(s, where)        # show the soldier inside the Custom block
+        try:
+            r = steps[where](s)
+            while hasattr(r, 'send'):  # a step (or next_block with walking time) may be a generator
+                r = yield from r
+        except BlockError:
+            raise
+        except Exception as err:
+            raise BlockError(f"{type(err).__name__}: {err} (block {TITLES.get(where, where)!r}, soldier {s.id}, t = {env.now:.2f} min)",
+                             where, s.id, env.now) from err
+        where = r
+
+
+class BlockError(Exception):
+    """An error inside a block, with the block, soldier and time it happened."""
+    def __init__(self, msg, key=None, sid=None, t=None):
+        super().__init__(msg)
+        self.key, self.sid, self.t = key, sid, t
+
+
+# --- helpers for Custom blocks ----------------------------------------------
+ROUTES = {}   # block key -> function choosing the next block from its arrows
+ARROWS = {}   # block key -> {target block name: target key}
+TITLES = {}   # block key -> block name
+
+
+def next_block(s):
+    """Follow this block's arrows (weights, soldier types) to the next block."""
+    return ROUTES[s.at](s)
+
+
+def go(s, name):
+    """Send the soldier along the arrow to the block called `name`."""
+    arrows = ARROWS.get(s.at, {})
+    if name not in arrows:
+        have = ", ".join(repr(n) for n in arrows) or "none"
+        raise ValueError(f"go(): no arrow from {TITLES.get(s.at, s.at)!r} to {name!r}. Arrows out: {have}")
+    return arrows[name]
+
+
+def leave(s):
+    """The soldier leaves the system from this block (counted as completed)."""
+    sim.leave(s, s.at, TITLES.get(s.at, s.at))
+    return None
+
+
+def record(name, value):
+    """Save one observation of `value` under `name`; Results shows its mean and CI."""
+    if env.now >= sim.W:
+        sim.tallies.setdefault(str(name), []).append(float(value))
 
 
 class Batch:
@@ -141,6 +224,7 @@ class Station:
         self.waits, self.svcs, self.bsizes = [], [], []
         self.served = self.balked = self.retests = self.nogo = 0
         self.bq, self.pending_breaks = [], []
+        self.kept, self.unit_waiters = [], []   # shared-resource units staying at this station
 
     # --- time-weighted statistics -------------------------------------------
     def acc(self):
@@ -284,6 +368,120 @@ class Station:
                 'timeouts': sum(x[1] for x in b), 'bsizes': b}
 
 
+class Pool:
+    """A shared resource: `count` identical units (graders, medics) that stations borrow."""
+    def __init__(self, key, name, count, walk=None):
+        self.key, self.name, self.c = key, name, count
+        self.idx = sim.npools; sim.npools += 1   # position in the event log
+        self.walk = walk                          # optional: walk(rng) = minutes between the pool and a station
+        self.rng = random.Random(sim.base + 7907 * (self.idx + 1) + 3)
+        self.res = simpy.PriorityResource(env, capacity=count)   # priority 0 = break, 1 = soldier
+        self.nbusy = self.nbrk = self.nwait = 0
+        self.abusy = self.abrk = self.aw = 0.0
+        self.last, self.waits, self.seizes = 0.0, [], 0
+
+    def acc(self):
+        t0 = max(self.last, sim.W)
+        if env.now > t0:
+            dt = env.now - t0
+            self.abusy += self.nbusy * dt; self.abrk += self.nbrk * dt; self.aw += self.nwait * dt
+        self.last = env.now
+
+    def seize(self, s, units=1, stay_at=None):
+        """Wait until `units` are free, then take them. Use: units = yield from pool.seize(s, 1)
+
+        stay_at: a Station whose graders stay while soldiers wait there. A soldier at that
+        station first takes a unit the station is keeping, or one handed over by a soldier
+        who just finished, before asking the pool."""
+        t0 = env.now
+        self.acc(); self.nwait += 1
+        st = stay_at
+        if st is not None and len(st.kept) >= units:
+            reqs, src = [st.kept.pop(0) for _ in range(units)], 1        # a grader already here
+        else:
+            w = {'k': units, 'ev': env.event(), 'reqs': [], 'dead': False}
+            if st is not None:
+                st.unit_waiters.append(w)
+            env.process(self._fetch(w))
+            src, reqs = yield w['ev']
+        d = self.walk(self.rng) if (src == 0 and self.walk) else 0.0
+        if src == 0:
+            self.nbusy += units                                            # came from the pool
+        sim.log(env.now, 12, s.id, self.idx, units, src, sim.idx.get(s.at, -1), round(d, 4))
+        if d > 0:
+            yield env.timeout(d)                                           # the grader walks over
+        self.acc(); self.nwait -= 1
+        if t0 >= sim.W:
+            self.waits.append(env.now - t0); self.seizes += 1
+        return reqs
+
+    def _fetch(self, w):
+        """Ask the pool for w['k'] units, unless a grader at the station hands one over first."""
+        for _ in range(w['k']):
+            req = self.res.request(priority=1)
+            w['reqs'].append(req)
+            yield req
+            if w['dead']:
+                return
+        w['dead'] = True
+        w['ev'].succeed((0, w['reqs']))
+
+    def release(self, s, reqs, stay_at=None):
+        """Hand the units back to the pool, or keep them at `stay_at` if soldiers are waiting there."""
+        st = stay_at
+        node = sim.idx.get(s.at, -1)
+        if st is not None:
+            while st.unit_waiters and st.unit_waiters[0]['dead']:
+                st.unit_waiters.pop(0)
+            if st.unit_waiters:                                            # hand straight to the next soldier
+                w = st.unit_waiters.pop(0)
+                w['dead'] = True
+                for r in w['reqs']:
+                    if r.triggered:
+                        self.res.release(r)
+                    else:
+                        r.cancel()
+                sim.log(env.now, 13, s.id, self.idx, len(reqs), 1, node)
+                w['ev'].succeed((1, reqs))
+                return
+            if st.nq > len(st.kept) // max(1, len(reqs)):                  # someone will need it soon
+                st.kept.extend(reqs)
+                sim.log(env.now, 13, s.id, self.idx, len(reqs), 1, node)
+                return
+        d = self.walk(self.rng) if self.walk else 0.0
+        sim.log(env.now, 13, s.id, self.idx, len(reqs), 0, node, round(d, 4))
+        if d > 0:
+            env.process(self._walk_back(reqs, d))                          # busy until back in the pool
+            return
+        self.acc(); self.nbusy -= len(reqs)
+        for req in reqs:
+            self.res.release(req)
+
+    def _walk_back(self, reqs, d):
+        yield env.timeout(d)
+        self.acc(); self.nbusy -= len(reqs)
+        for req in reqs:
+            self.res.release(req)
+
+    def grader_break(self, duration, delay=0):
+        """One unit goes on break once it is free."""
+        yield env.timeout(delay)
+        req = self.res.request(priority=0)
+        yield req
+        self.acc(); self.nbrk += 1
+        sim.log(env.now, 14, -1, self.idx)
+        yield env.timeout(duration)
+        self.acc(); self.nbrk -= 1
+        sim.log(env.now, 15, -1, self.idx)
+        self.res.release(req)
+
+    def summary(self, span):
+        return {'id': self.key, 'name': self.name, 'c': self.c,
+                'util': self.abusy / (self.c * span), 'brk': self.abrk / (self.c * span),
+                'Lq': self.aw / span, 'Wq': (sum(self.waits) / len(self.waits)) if self.waits else 0.0,
+                'seizes': self.seizes}
+
+
 def lognormal(rng, mean, sd):
     """Lognormal parameterized by the mean and sd of the variable itself."""
     s2 = math.log(1 + (sd * sd) / (mean * mean))
@@ -304,6 +502,15 @@ def print_summary(results):
     for j, st in enumerate(results[0]['stations']):
         col = lambda k: ci([r['stations'][j][k] for r in results])
         print(f"{st['name'][:27]:28s}{col('util'):>22s}{col('Lq'):>22s}{col('Wq'):>22s}")
+    if results[0].get('pools'):
+        print(f"\n{'Shared resource':28s}{'Utilization':>22s}{'Avg waiting':>22s}{'Avg wait':>22s}")
+        for j, p in enumerate(results[0]['pools']):
+            col = lambda k: ci([r['pools'][j][k] for r in results])
+            print(f"{p['name'][:27]:28s}{col('util'):>22s}{col('Lq'):>22s}{col('Wq'):>22s}")
+    if results[0].get('records'):
+        print(f"\n{'Recorded value':28s}{'Mean of rep means':>22s}")
+        for k in results[0]['records']:
+            print(f"{k[:27]:28s}{ci([r['records'].get(k, {'mean': 0.0})['mean'] for r in results]):>22s}")
     print()
     for k, label in [('tis', 'Avg time in system'), ('makespan', 'Makespan'), ('thru', 'Throughput per hour'), ('wip', 'Avg number in system')]:
         print(f"{label:28s}{ci([r['summary'][k] for r in results]):>22s}")
