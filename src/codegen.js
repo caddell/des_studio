@@ -36,8 +36,53 @@ const CG = (() => {
     model.nodes.forEach(n => { if (!seen.has(n.id)) out.push(n); });
     return out;
   }
+  function poolKeys(model) {
+    const P = {}, used = new Set();
+    for (const p of (model.pools || [])) {
+      let k = String(p.name || 'pool').toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '').slice(0, 28) || 'pool';
+      if (/^[0-9]/.test(k)) k = 'p_' + k;
+      let kk = k, i = 2; while (used.has(kk)) kk = k + '_' + (i++);
+      used.add(kk); P[p.id] = kk;
+    }
+    return P;
+  }
+  // A Custom block's code, with step() renamed for this block and its random stream bound.
+  // Returns the lines plus, for each line, the line number in the cadet's own code (0 = added by DES Studio).
+  function customCode(n, k) {
+    const src = String(n.code || '').replace(/\t/g, '    ').replace(/\s+$/, '').split('\n');
+    const out = [], map = [];
+    let found = false;
+    for (let i = 0; i < src.length; i++) {
+      const line = src[i];
+      if (!found && /^def\s+step\s*\(/.test(line)) {
+        found = true;
+        out.push(line.replace(/^def\s+step\s*\(/, `def step_${k}(`)); map.push(i + 1);
+        let j = i + 1;
+        const ds = j < src.length ? src[j].trim() : '';
+        if (/^("""|''')/.test(ds) && ds.length >= 6 && /("""|''')$/.test(ds)) { out.push(src[j]); map.push(j + 1); j++; }
+        out.push(`    rng = R[${str(k)}]  # this block's random stream (added by DES Studio)`); map.push(0);
+        i = j - 1;
+        continue;
+      }
+      out.push(line); map.push(i + 1);
+    }
+    if (!found) {
+      out.push('', `def step_${k}(s):  # added by DES Studio`, `    raise NameError(${str(n.name + ': the code must define a function called step(s)')})`);
+      map.push(0, 0, 0);
+    }
+    return { out, map };
+  }
+  function breakLines(br, spawn, fname, doc, pre) {
+    const every = +br.every || 0, g = Math.max(1, Math.round(+br.servers || 1)), stg = +br.stagger || 0;
+    const sp = ind => g === 1 ? [`${ind}env.process(${spawn}(${num(br.duration)}))`] : [`${ind}for j in range(${g}):`, `${ind}    env.process(${spawn}(${num(br.duration)}, delay=j * ${num(stg)}))`];
+    const L = ['', `def ${fname}():`, doc, ...pre];
+    if (every > 0) L.push(`    t = ${num(br.first)}`, '    while t < sim.T:', '        yield env.timeout(t - env.now)', ...sp('        '), `        t += ${num(every)}`);
+    else L.push(`    yield env.timeout(${num(br.first)})`, ...sp('    '));
+    return L;
+  }
   function gen(model, opts = {}) {
     const K = keys(model), byId = Object.fromEntries(model.nodes.map(n => [n.id, n]));
+    const PK = poolKeys(model), poolById = Object.fromEntries((model.pools || []).map(p => [p.id, p]));
     const name = id => byId[id] ? byId[id].name : '?';
     const go = (n, e) => isZero(e.travel) ? str(K[e.to]) : `(yield from walk(s, ${str(K[n.id])}, ${str(K[e.to])}, ${str(e.id)}, ${sample(e.travel, 'R["route"]')}))`;
     function choose(n, edges, ind) {
@@ -59,11 +104,11 @@ const CG = (() => {
       else { L.push(`    sim.leave(s, ${str(K[n.id])}, ${str('deadend@' + n.name)}, "deadend")  # no route out`); L.push('    return None'); }
       return L;
     }
-    const blocks = {}, buildLines = [], startLines = [];
+    const blocks = {}, buildLines = [], startLines = [], cmap = {};
     const doc = t => `    """${t.replace(/"""/g, "'''")}"""`;
     for (const n of order(model)) {
       const k = K[n.id], L = [];
-      L.push(`# ${'-'.repeat(3)} ${n.type === 'source' ? 'Arrivals' : n.type === 'station' ? 'Station' : n.type === 'delay' ? 'Delay' : 'Exit'}: ${n.name} ${'-'.repeat(Math.max(3, 44 - n.name.length))}`);
+      L.push(`# ${'-'.repeat(3)} ${{source:'Arrivals', station:'Station', delay:'Delay', custom:'Custom', sink:'Exit'}[n.type] || n.type}: ${n.name} ${'-'.repeat(Math.max(3, 44 - n.name.length))}`);
       if (n.type === 'source') {
         const types = (n.types && n.types.length ? n.types : [{name:'Standard', p:1}]);
         const bs = Math.max(1, Math.round(+n.batch || 1)), mx = (n.maxArrivals === '' || n.maxArrivals == null || +n.maxArrivals <= 0) ? null : Math.round(+n.maxArrivals);
@@ -105,6 +150,7 @@ const CG = (() => {
         L.push(`# built in build():  ${ctor}`, '');
         L.push(`def step_${k}(s):`);
         L.push(doc(`${n.name}: ${n.servers} ${B ? 'batch server' : 'lane'}${+n.servers > 1 ? 's' : ''}, service ${DL(n.service)} min${B ? `, batches of ${B.min} to ${B.max}${B.timeout !== '' && B.timeout != null ? ', max wait ' + B.timeout + ' min' : ''}` : ''}.`));
+        if (!B && n.staff && poolById[n.staff.pool]) L.push(`    # staffed by the shared resource ${poolById[n.staff.pool].name}`);
         L.push(`    st = stations[${str(k)}]`);
         if (cap != null) {
           const balk = model.edges.filter(e => e.from === n.id && e.cond === 'balk');
@@ -118,8 +164,17 @@ const CG = (() => {
           if (B.mode !== 'common') L.push(`    d = ${svc}  # each soldier's own time`);
           L.push('    yield env.timeout(d)', `    ${pf > 0 && ma > 1 ? 'outcome = ' : ''}st.finish_batch(s, lane, group, tq, d${fargs})`);
         } else {
-          L.push('    with st.lanes.request(priority=1) as req:', '        yield req  # wait for a free lane', '        lane = st.start(s)',
+          const sf = n.staff && n.staff.pool && poolById[n.staff.pool] ? n.staff : null;
+          const pref = sf ? `pools[${str(PK[sf.pool])}]` : '';
+          const units = sf ? Math.max(1, Math.round(+sf.units || 1)) : 0;
+          L.push('    with st.lanes.request(priority=1) as req:', '        yield req  # wait for a free lane');
+          if (sf) L.push(`        units = yield from ${pref}.seize(s, ${units})  # wait for ${units} of ${poolById[sf.pool].name}`);
+          L.push('        lane = st.start(s)',
             `        d = ${svc}  # service time`, '        yield env.timeout(d)', `        ${pf > 0 && ma > 1 ? 'outcome = ' : ''}st.finish(s, lane, tq, d${fargs})`);
+          if (sf) {
+            if (sf.until && byId[sf.until]) L.push(`        s.hold(${pref}, units, until=${str(K[sf.until])})  # ${poolById[sf.pool].name} stay with the soldier until ${name(sf.until)}`);
+            else L.push(`        ${pref}.release(s, units)  # hand ${poolById[sf.pool].name} back`);
+          }
         }
         if (pf > 0 && ma > 1) {
           const rt = model.edges.filter(e => e.from === n.id && e.cond === 'retest');
@@ -130,11 +185,7 @@ const CG = (() => {
         const br = n.breaks;
         if (br && br.enabled) {
           const every = +br.every || 0, g = Math.max(1, Math.round(+br.servers || 1)), stg = +br.stagger || 0;
-          const spawnB = ind => g === 1 ? [`${ind}env.process(st.grader_break(${num(br.duration)}))`] : [`${ind}for j in range(${g}):`, `${ind}    env.process(st.grader_break(${num(br.duration)}, delay=j * ${num(stg)}))`];
-          L.push('', `def breaks_${k}():`, doc(`Grader breaks: ${g} grader${g > 1 ? 's' : ''} for ${br.duration} min, first at ${br.first} min${every > 0 ? ', every ' + every + ' min' : ''}${g > 1 && stg ? ', staggered ' + stg + ' min' : ''}.`),
-            `    st = stations[${str(k)}]`);
-          if (every > 0) L.push(`    t = ${num(br.first)}`, '    while t < sim.T:', '        yield env.timeout(t - env.now)', ...spawnB('        '), `        t += ${num(every)}`);
-          else L.push(`    yield env.timeout(${num(br.first)})`, ...spawnB('    '));
+          L.push(...breakLines(br, 'st.grader_break', `breaks_${k}`, doc(`Grader breaks: ${g} grader${g > 1 ? 's' : ''} for ${br.duration} min, first at ${br.first} min${every > 0 ? ', every ' + every + ' min' : ''}${g > 1 && stg ? ', staggered ' + stg + ' min' : ''}.`), [`    st = stations[${str(k)}]`]));
           startLines.push(`    env.process(breaks_${k}())`);
         }
       }
@@ -142,31 +193,67 @@ const CG = (() => {
         L.push(`def step_${k}(s):`, doc(`${n.name}: delay ${DL(n.delay)} min, no capacity limit.`), `    sim.delay(s, ${str(k)})`,
           `    yield env.timeout(${sample(n.delay, `R[${str(k)}]`)})`, ...routing(n));
       }
+      if (n.type === 'custom') {
+        const outs = model.edges.filter(e => e.from === n.id);
+        L.push(`def route_${k}(s):`, doc(`Arrows out of ${n.name}. next_block(s) calls this.`), ...routing(n));
+        L.push(`ROUTES[${str(k)}] = route_${k}`);
+        const arr = outs.map(e => `${str(name(e.to))}: ${isZero(e.travel) ? str(K[e.to]) : `lambda s: walk(s, ${str(k)}, ${str(K[e.to])}, ${str(e.id)}, ${sample(e.travel, 'R["route"]')})`}`);
+        L.push(`ARROWS[${str(k)}] = {${arr.join(', ')}}  # used by go(s, "Block name")`, '');
+        L.push('# your code', '');
+        const cc = customCode(n, k);
+        cmap[n.id] = { at: L.length, map: cc.map };
+        L.push(...cc.out);
+      }
       if (n.type === 'sink') {
         L.push(`def step_${k}(s):`, doc(`${n.name}: soldiers leave the system here.`), `    sim.leave(s, ${str(k)}, ${str(n.name)})`, '    return None');
       }
       blocks[n.id] = L.join('\n');
     }
     const nSrc = model.nodes.filter(n => n.type === 'source').length;
+    const pools = model.pools || [];
+    const poolLines = [];
+    if (pools.length) {
+      poolLines.push('# ' + '-'.repeat(3) + ' Shared resources ' + '-'.repeat(40), '',
+        'def build_pools():', '    """Create every shared resource for one replication."""', '    return {',
+        ...pools.map(p => `        ${str(PK[p.id])}: Pool(${str(PK[p.id])}, ${str(p.name)}, count=${Math.max(1, Math.round(+p.count || 1))}),`), '    }');
+      for (const p of pools) { const br = p.breaks;
+        if (br && br.enabled) { const every = +br.every || 0, g = Math.max(1, Math.round(+br.servers || 1));
+          poolLines.push(...breakLines(br, 'pool.grader_break', `breaks_${PK[p.id]}`, doc(`${p.name} breaks: ${g} at a time for ${br.duration} min, first at ${br.first} min${every > 0 ? ', every ' + every + ' min' : ''}.`), [`    pool = pools[${str(PK[p.id])}]`]));
+          startLines.push(`    env.process(breaks_${PK[p.id]}())`); } }
+      poolLines.push('', '');
+    }
+    const customKeys = model.nodes.filter(n => n.type === 'custom').map(n => str(K[n.id]));
     const setup = [
       '# ' + '='.repeat(77), '# Wiring: element table, stations and one replication', '# ' + '='.repeat(77),
       `STEPS = {${model.nodes.map(n => `${str(K[n.id])}: step_${K[n.id]}`).join(', ')}}`,
+      `TITLES.update({${model.nodes.map(n => `${str(K[n.id])}: ${str(n.name)}`).join(', ')}})`,
       `NODES = [${model.nodes.map(n => str(K[n.id])).join(', ')}]  # order used by the event log`, '',
       'def build():', '    """Create every station (queue + lanes) for one replication."""', '    return {', ...buildLines, '    }', '',
       'def run_replication(seed, rep, run_length, warmup, log_on=False):',
       '    """Run one replication and return its statistics."""',
-      '    global env, R, sim, stations',
+      '    global env, R, sim, stations, pools',
       '    sim = Sim(NODES, seed, rep, run_length, warmup, log_on)',
       '    env, R = sim.env, sim.R',
+      ...(customKeys.length ? [`    sim.custom = {${customKeys.join(', ')}}`] : []),
+      `    pools = ${pools.length ? 'build_pools()' : '{}'}`,
       '    stations = build()',
       `    sim.open_sources = ${nSrc}`, ...startLines, '    return sim.run()'].join('\n');
     const S = model.settings || {};
     const header = `"""\n${model.name || 'Model'}\nSimPy model generated by DES Studio${opts.date ? ' on ' + opts.date : ''}. Times are in minutes.\nRun it with:   pip install simpy   then   python this_file.py\n"""`;
     const main = ['', 'if __name__ == "__main__":', `    REPS, SEED, RUN_LENGTH, WARMUP = ${num(S.reps || 10)}, ${num(S.seed || 1)}, ${num(S.runLength || 480)}, ${num(S.warmup || 0)}`,
       '    results = [run_replication(SEED, r, RUN_LENGTH, WARMUP) for r in range(REPS)]', '    print_summary(results)'].join('\n');
-    const modelCode = ['# ' + '='.repeat(77), '# Model elements (one block per element on the canvas)', '# ' + '='.repeat(77), '',
-      ...order(model).map(n => blocks[n.id] + '\n\n'), setup].join('\n');
-    return { blocks, setup, modelCode, header, main, keys: K };
+    // assemble, keeping track of where each Custom block's own lines land
+    const ML = ['# ' + '='.repeat(77), '# Model elements (one block per element on the canvas)', '# ' + '='.repeat(77), ''];
+    const lineMap = {};   // 1-based line in modelCode -> [node id, line in the cadet's code]
+    for (const n of order(model)) {
+      const start = ML.length, c = cmap[n.id];
+      if (c) c.map.forEach((u, i) => { if (u) lineMap[start + c.at + i + 1] = [n.id, u]; });
+      ML.push(...blocks[n.id].split('\n'), '', '');
+    }
+    if (poolLines.length) ML.push(...poolLines);
+    ML.push(...setup.split('\n'));
+    const modelCode = ML.join('\n');
+    return { blocks, setup, modelCode, header, main, keys: K, poolKeys: PK, lineMap };
   }
   return { gen, sample };
 })();

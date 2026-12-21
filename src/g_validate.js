@@ -7,7 +7,7 @@ function renderVerify(){const V=$('#validate');V.innerHTML='';
   const inp={lam:1,mu:0.4,c:3,len:10000,warm:1000,reps:10,seed:2024};
   const g=h('div',{class:'vin'});box.appendChild(g);
   [['lam','Arrival rate λ (per min)'],['mu','Service rate μ (per server per min)'],['c','Servers c'],['len','Run length (min)'],['warm','Warm-up (min)'],['reps','Replications'],['seed','Seed']].forEach(([k,l])=>{const lb=h('label',{},l);const i=h('input',{type:'number',step:'any'});i.value=inp[k];i.oninput=()=>inp[k]=+i.value;lb.appendChild(i);g.appendChild(lb);});
-  const bar=h('div',{style:'display:flex;gap:10px;align-items:center'});const run=h('button',{class:'btn dark',id:'vRun'},'Run verification');run.disabled=!pyodide;
+  const bar=h('div',{style:'display:flex;gap:10px;align-items:center'});const run=h('button',{class:'btn dark',id:'vRun'},'Run verification');run.disabled=!Engine.ready;
   const open=h('button',{class:'btn'},'Open as model in editor');const msg=h('span',{class:'sub'});bar.append(run,open,msg);box.appendChild(bar);
   const out=h('div',{style:'margin-top:14px'});box.appendChild(out);
   const mk=()=>{const m=TEMPLATES('mmc');m.name=`M/M/${inp.c} (λ=${inp.lam}, μ=${inp.mu})`;m.nodes[0].interarrival={type:'exponential',mean:1/inp.lam};m.nodes[1].servers=inp.c;m.nodes[1].name=inp.c+' servers';m.nodes[1].service={type:'exponential',mean:1/inp.mu};m.settings={reps:inp.reps,seed:inp.seed,runLength:inp.len,warmup:inp.warm,clockStart:'00:00'};return m;};

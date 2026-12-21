@@ -1,5 +1,13 @@
 # Changelog
 
+## 3.0.0 (2026-12-21)
+- Shared resources: model-level pools (for example Graders) with optional breaks. A station picks "Staffed by", units needed, and "Keep them until" a downstream block. Results show utilization, wait for a unit and use counts with CIs; the animation legend shows units busy.
+- Custom block: a fifth block type with a Python `step(s)` written by the cadet. Helpers `next_block`, `go`, `leave`, `record`, `s.attr`, per-block `rng`. Live syntax check; runtime errors name the block, line, soldier and time and select the block.
+- Engine runs in a Web Worker. Run becomes Stop while running; a replication over 60 s is stopped; the page never freezes.
+- Copy and paste blocks (Ctrl/Cmd+C, V), including their code, across models.
+- AFT template: 6 Graders shared by HRP and Plank; Scorecard Custom block records time on site and GO/NO-GO.
+- Version shown in the File menu and saved in model files.
+
 ## 2.0.0 (2026-12-21)
 - Generated SimPy code is what runs; per-block code view; Export .py reproduces browser results exactly.
 - Minimalist light theme in West Point black, gray and gold.

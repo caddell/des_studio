@@ -1,10 +1,11 @@
 // ---------- animation ----------
 const pool=[];let playing=false,lastTs=0;
 function buildAnim(){
-  const r0=results.reps[0];const ids=results.model.nodes.map(n=>n.id);const ents=new Map();const brk={};
+  const r0=results.reps[0];const ids=results.model.nodes.map(n=>n.id);const ents=new Map();const brk={};const pev={};
   const ensure=eid=>{let e=ents.get(eid);if(!e){e={eid,ts:[],st:[],flags:0,flagT:[],t0:Infinity,t1:Infinity};ents.set(eid,e);}return e;};
   for(const row of r0.log){const [t,code,eid,ni]=row;const nodeId=ids[ni];
     if(code===10||code===11){const k=nodeId+'#b'+row[4];(brk[k]=brk[k]||[]);if(code===10)brk[k].push([t,Infinity,row[5],row[6]]);else{const a=brk[k];if(a.length)a[a.length-1][1]=t;}continue;}
+    if(code>=12&&code<=15){(pev[ni]=pev[ni]||[]).push([t,code===12?row[4]:code===13?-row[4]:0,code===14?1:code===15?-1:0]);continue;}
     if(code===8||code===9){const k=nodeId+'#'+row[4];(brk[k]=brk[k]||[]);if(code===8)brk[k].push([t,Infinity]);else{const a=brk[k];if(a.length)a[a.length-1][1]=t;}continue;}
     const e=ensure(eid);let s=null;
     switch(code){case 0:e.t0=t;e.heat=row[4];e.tidx=row[5];s={k:'src',n:nodeId};break;
@@ -16,7 +17,8 @@ function buildAnim(){
   const list=[...ents.values()].sort((a,b)=>a.t0-b.t0);
   const sinkT={};list.forEach(e=>{if(e.t1<Infinity){const s=e.st[e.st.length-1].n;(sinkT[s]=sinkT[s]||[]).push(e.t1);}});Object.values(sinkT).forEach(a=>a.sort((x,y)=>x-y));
   const tEnd=r0.summary.end;
-  anim={list,brk,sinkT,tEnd,t:0,truncated:r0.log.length>=250000};
+  const pools=(results.model.pools||[]).map((p,i)=>{const ev=pev[i]||[];const ts=[],busy=[],brk=[];let b=0,k=0;for(const [t,db,dk] of ev){b+=db;k+=dk;ts.push(t);busy.push(b);brk.push(k);}return {name:p.name,c:Math.max(1,Math.round(+p.count||1)),ts,busy,brk};});
+  anim={list,brk,sinkT,tEnd,t:0,pools,truncated:r0.log.length>=250000};
   $('#scrub').max=1000;$('#scrub').value=0;buildLegend();drawFrame(0,true);}
 function bs(a,t){let lo=0,hi=a.length-1,r=-1;while(lo<=hi){const m=(lo+hi)>>1;if(a[m]<=t){r=m;lo=m+1;}else hi=m-1;}return r;}
 let colorBy='type';
@@ -26,7 +28,7 @@ function buildLegend(){const L=$('#legend');if(!anim){L.classList.remove('on');r
   else{const H=Math.max(0,...anim.list.map(e=>e.heat||0));items=Array.from({length:Math.min(H,8)},(_,i)=>['Heat '+(i+1),`background:${SERIES[i]}`]);if(H>8)items.push(['Colors repeat after 8','background:transparent']);}
   items.push(['Retested','border:2px solid #f47230;background:#fff'],['NO-GO recorded','border:2px solid #ec4647;background:#fff'],['Grader on break','background:#6a4ce2;border-radius:2px']);
   L.innerHTML=`<div style="display:flex;align-items:center;gap:6px;margin-bottom:5px;font-weight:600;color:var(--ink)">Color by <select class="mini" id="colorBy"><option value="type"${colorBy==='type'?' selected':''}>soldier type</option><option value="heat"${colorBy==='heat'?' selected':''}>heat</option></select></div>`+
-    items.map(([n,st])=>`<div class="li"><i style="${st}"></i>${esc(n)}</div>`).join('');
+    items.map(([n,st])=>`<div class="li"><i style="${st}"></i>${esc(n)}</div>`).join('')+(anim.pools.length?'<div id="poolTray"></div>':'');
   L.classList.add('on');$('#colorBy').onchange=ev=>{colorBy=ev.target.value;buildLegend();drawFrame(anim.t,true);};}
 function getCircle(i){let c=pool[i];if(!c){c=el('circle',{r:5,'stroke-width':2},gEnt);pool[i]=c;}return c;}
 function drawFrame(t,force){
@@ -60,8 +62,10 @@ function drawFrame(t,force){
       if(ne.slots)ne.slots.forEach((r,i)=>{const ivs=anim.brk[n.id+'#'+i]||[];const onB=ivs.some(([a,b])=>a<=t&&t<b);r.setAttribute('fill',onB?'#6a4ce2':'#e7e5df');});
       if(ne.meter){ne.meter.setAttribute('width',(ne.b.w-24)*Math.min(1,(busy[n.id]||0)/c));}
 }
-    if(n.type==='delay'&&ne.count){const d=(ds[n.id]||[]).length;ne.count.textContent=d?d+' resting':'';}
+    if((n.type==='delay'||n.type==='custom')&&ne.count){const d=(ds[n.id]||[]).length;ne.count.textContent=d?d+(n.type==='delay'?' resting':' inside'):'';}
     if(n.type==='sink'&&ne.count){const a=anim.sinkT[n.id]||[];const c=bs(a,t)+1;ne.count.textContent=c+' out';}}
+  const PT=$('#poolTray');if(PT){PT.innerHTML=anim.pools.map(p=>{const i=bs(p.ts,t);const b=i<0?0:p.busy[i],k=i<0?0:p.brk[i];const cells=Math.min(p.c,24);
+    return `<div class="pt"><div class="ptn"><b>${esc(p.name)}</b><span>${b} of ${p.c} busy${k?` · ${k} on break`:''}</span></div><div class="ptc">${Array.from({length:cells},(_,j)=>{const x=j*p.c/cells;return `<i class="${x<b?'b':(x<b+k?'k':'')}"></i>`;}).join('')}</div></div>`;}).join('');}
   const S=$('#scrub');if(force||!S._drag)S.value=Math.round(t/anim.tEnd*1000);
   $('#clock').innerHTML=`<b>${clockStr(t)||fmt(t,0)}</b>${fmt(t,0)} / ${fmt(anim.tEnd,0)} min${anim.truncated?' (log truncated)':''}`;}
 function loop(ts){if(!playing)return;const dt=Math.min(0.1,(ts-lastTs)/1000);lastTs=ts;let t=anim.t+dt*(+$('#pbSpeed').value);if(t>=anim.tEnd){t=anim.tEnd;drawFrame(t);stopPlay();return;}drawFrame(t);requestAnimationFrame(loop);}

@@ -5,11 +5,13 @@ const SIMPY_WHEEL_B64 = '__SIMPY_B64__';
 const SERIES = ['--s1','--s2','--s3','--s4','--s5','--s6','--s7','--s8'].map(v=>getComputedStyle(document.documentElement).getPropertyValue(v).trim());
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
-const SIZE = {source:[150,58], station:[160,80], delay:[140,74], sink:[118,54]};
+const SIZE = {source:[150,58], station:[160,80], delay:[140,74], custom:[160,70], sink:[118,54]};
+const VERSION = '__VERSION__';
+const STARTER_CODE = 'def step(s):\n    """Describe what happens here."""\n    yield env.timeout(rng.uniform(1, 2))   # rng = this block\'s random stream\n    return next_block(s)\n';
 const DIST_PARAMS = {exponential:['mean'], normal:['mean','sd'], triangular:['min','mode','max'], uniform:['min','max'], lognormal:['mean','sd'], constant:['value']};
-let pyodide = null, model = null, sel = null, results = null, anim = null, uid = 1;
+let model = null, sel = null, results = null, anim = null, uid = 1;
 
-function toast(m){const t=$('#toast');t.textContent=m;t.classList.add('on');clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove('on'),2600);}
+function toast(m,ms=2600){const t=$("#toast");t.textContent=m;t.classList.add("on");clearTimeout(t._h);t._h=setTimeout(()=>t.classList.remove("on"),ms);}
 function el(tag, attrs={}, parent){const e=document.createElementNS(NS,tag);for(const k in attrs)e.setAttribute(k,attrs[k]);if(parent)parent.appendChild(e);return e;}
 function h(tag, attrs={}, html=''){const e=document.createElement(tag);for(const k in attrs){if(k==='class')e.className=attrs[k];else e.setAttribute(k,attrs[k]);}if(html)e.innerHTML=html;return e;}
 function nid(p){return p+(uid++).toString(36)+Math.random().toString(36).slice(2,5);}
