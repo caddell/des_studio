@@ -1,0 +1,149 @@
+// ---------- inspector (setup + SimPy code) ----------
+let inspTab='setup', showRuntime=false;
+const DNAMES={exponential:'Exponential',normal:'Normal',triangular:'Triangular',uniform:'Uniform',lognormal:'Lognormal',constant:'Constant'};
+const PNAMES={mean:'Mean',sd:'Std dev',min:'Min',mode:'Mode',max:'Max',value:'Value'};
+function onEdit(){changed();render();if(inspTab==='code')drawCode();}
+function F(parent,label,input){const r=h('div',{class:'f'});r.appendChild(h('label',{},label));r.appendChild(input);parent.appendChild(r);return input;}
+function numIn(obj,key,o={}){const i=h('input',{type:'number',step:o.step||'any'});if(o.min!=null)i.min=o.min;i.value=obj[key]??'';if(o.ph)i.placeholder=o.ph;
+  i.oninput=()=>{obj[key]=i.value===''?(o.blank??''):+i.value;if(o.int&&obj[key]!=='')obj[key]=Math.round(obj[key]);onEdit();o.after&&o.after();};return i;}
+function selIn(obj,key,opts,after){const s=h('select');opts.forEach(([v,l])=>{const o=h('option',{value:v},esc(l));if(obj[key]===v)o.selected=true;s.appendChild(o);});s.onchange=()=>{obj[key]=s.value;onEdit();after&&after();};return s;}
+function distEditor(parent,obj,key,title){
+  const g=h('div',{class:'grp'});g.appendChild(h('div',{class:'gl'},title));parent.appendChild(g);
+  const box=h('div');g.appendChild(box);
+  const draw=()=>{box.innerHTML='';const d=obj[key];
+    const s=h('select');Object.keys(DIST_PARAMS).forEach(k=>{const o=h('option',{value:k},DNAMES[k]);if(k===d.type)o.selected=true;s.appendChild(o);});
+    s.onchange=()=>{const m=distMoments(obj[key])[0]||5;obj[key]=defaultDist(s.value,+m.toFixed(2));onEdit();draw();};F(box,'Distribution',s);
+    const row=h('div',{class:'params'});box.appendChild(row);
+    const cv=h('canvas',{class:'hist'}),meta=h('div',{class:'dmeta'});
+    const upd=()=>{const [m,sd]=distMoments(obj[key]);meta.textContent=`mean ${fmt(m)} min · sd ${fmt(sd)}`;drawHist(cv,obj[key]);};
+    for(const p of DIST_PARAMS[d.type]){const pin=h('label',{class:'pin'},PNAMES[p]);pin.appendChild(numIn(d,p,{min:0,after:upd}));row.appendChild(pin);}
+    if(d.type!=='constant')box.appendChild(cv);box.appendChild(meta);requestAnimationFrame(upd);};
+  draw();}
+function option(parent,title,on,summary,build,toggle){
+  const o=h('div',{class:'opt'});const hd=h('div',{class:'oh'});const sw=h('div',{class:'sw'+(on?' on':'')});
+  hd.append(h('span',{},title),h('em',{},on?summary:''),sw);o.appendChild(hd);const body=h('div',{class:'ob'});if(on){build(body);o.appendChild(body);}
+  hd.onclick=()=>{toggle(!on);onEdit();renderInspector();};parent.appendChild(o);}
+function allTypes(){const s=new Set();model.nodes.filter(n=>n.type==='source').forEach(n=>(n.types||[]).forEach(t=>s.add(t.name)));return [...s];}
+const blankish=v=>v===''||v==null;
+
+function renderInspector(){
+  const I=$('#insp');I.innerHTML='';I.classList.toggle('code',inspTab==='code');
+  const head=h('div',{class:'ihead'});I.appendChild(head);const body=h('div',{class:'ibody'});I.appendChild(body);
+  const title=h('div',{class:'ititle'});head.appendChild(title);
+  let obj=null,kind='',chip='';
+  if(!sel){obj=model;chip='model';}
+  else if(sel.kind==='node'){obj=node(sel.id);if(!obj){sel=null;return renderInspector();}chip={source:'arrivals',station:'station',delay:'delay',sink:'exit'}[obj.type];}
+  else{obj=model.edges.find(e=>e.id===sel.id);if(!obj){sel=null;return renderInspector();}chip='route';}
+  if(sel&&sel.kind==='edge'){title.appendChild(h('div',{style:'flex:1;font-size:16px;font-weight:700'},esc(node(obj.from)?.name||'?')+' &rarr; '+esc(node(obj.to)?.name||'?')));}
+  else{const ni=h('input',{type:'text'});ni.value=obj.name||'';ni.oninput=()=>{obj.name=ni.value;onEdit();};title.appendChild(ni);}
+  title.appendChild(h('span',{class:'chip'},chip));
+  if(sel){const del=h('button',{class:'btn sm',title:'Delete (Del)'},'Delete');del.onclick=deleteSel;title.appendChild(del);}
+  const seg=h('div',{class:'seg'});[['setup','Setup'],['code','SimPy code']].forEach(([k,l])=>{const b=h('button',{class:inspTab===k?'on':''},l);b.onclick=()=>{inspTab=k;renderInspector();};seg.appendChild(b);});head.appendChild(seg);
+  if(inspTab==='code'){drawCode(body);return;}
+  if(!sel)return modelSetup(body);
+  if(sel.kind==='edge')return edgeSetup(body,obj);
+  nodeSetup(body,obj);
+}
+
+function modelSetup(B){
+  const iss=checkModel();
+  if(iss.length)iss.forEach(i=>B.appendChild(h('div',{class:'issue '+i[0]},esc(i[1]))));
+  else if(model.nodes.length)B.appendChild(h('div',{class:'okline',style:'margin-bottom:10px'},'Model is ready to run.'));
+  const g=h('div',{class:'grp',style:'border:0;padding-top:4px'});B.appendChild(g);g.appendChild(h('div',{class:'gl'},'Run settings'));
+  const S=model.settings;const sIn=(k,o)=>{const i=numIn(S,k,o);i.oninput=()=>{S[k]=i.value===''?0:+i.value;saveLocal();};return i;};
+  F(g,'Replications',sIn('reps',{min:1,int:true}));F(g,'Random seed',sIn('seed',{int:true}));F(g,'Run length (min)',sIn('runLength',{min:1}));F(g,'Warm-up (min)',sIn('warmup',{min:0}));
+  const c=h('input',{type:'text',placeholder:'06:30'});c.value=S.clockStart||'';c.oninput=()=>{S.clockStart=c.value;saveLocal();if(anim)drawFrame(anim.t,true);};F(g,'Clock starts at',c);
+  B.appendChild(h('div',{class:'note',style:'margin-top:12px'},'Times are in minutes. Click any block or arrow to edit it, or open SimPy code to read the model as Python.'));
+}
+
+function edgeSetup(B,e){
+  const g=h('div',{class:'grp',style:'border:0;padding-top:4px'});B.appendChild(g);
+  F(g,'Take this route',selIn(e,'cond',[['any','Always / by weight'],['type','Only a soldier type'],['retest','On a failed attempt'],['balk','When the queue is full']],()=>{if(e.cond==='type'&&!e.ctype)e.ctype=allTypes()[0]||'';render();renderInspector();}));
+  if(e.cond==='type'){const ts=allTypes();if(!ts.includes(e.ctype))e.ctype=ts[0]||'';F(g,'Soldier type',selIn(e,'ctype',ts.map(t=>[t,t])));}
+  F(g,'Weight',numIn(e,'p',{min:0}));
+  g.appendChild(h('div',{class:'note'},'Routes out of the same block with the same rule split by weight (0.7 and 0.3, or 7 and 3).'));
+  if(!e.travel)e.travel={type:'constant',value:0};
+  distEditor(B,e,'travel','Walking time on this arrow');
+}
+
+function nodeSetup(B,n){
+  const g=h('div',{class:'grp',style:'border:0;padding-top:4px'});B.appendChild(g);
+  if(n.type==='source'){
+    F(g,'Soldiers per heat',numIn(n,'batch',{min:1,int:true,blank:1}));
+    F(g,'Total soldiers',numIn(n,'maxArrivals',{min:0,int:true,ph:'no limit'}));
+    F(g,'First heat at (min)',numIn(n,'firstAt',{min:0,ph:'random'}));
+    distEditor(B,n,'interarrival',+n.batch>1?'Time between heats':'Time between arrivals');
+    const t=h('div',{class:'grp'});B.appendChild(t);t.appendChild(h('div',{class:'gl'},'Soldier types'));
+    const drawT=()=>{t.querySelectorAll('.trow,.lnk').forEach(x=>x.remove());
+      n.types.forEach((ty,i)=>{const r=h('div',{class:'trow'});const nm=h('input',{type:'text'});nm.value=ty.name;
+        nm.oninput=()=>{const old=ty.name;ty.name=nm.value;model.edges.forEach(e=>{if(e.cond==='type'&&e.ctype===old)e.ctype=ty.name;});onEdit();buildLegend();};
+        const w=numIn(ty,'p',{min:0});w.className='w';w.title='weight';const x=h('button',{class:'btn sm',title:'Remove'},'&times;');x.onclick=()=>{if(n.types.length>1){n.types.splice(i,1);onEdit();drawT();}};
+        r.append(nm,w,x);t.appendChild(r);});
+      const add=h('button',{class:'lnk'},'+ Add a type');add.onclick=()=>{n.types.push({name:'Type '+(n.types.length+1),p:0.1});onEdit();drawT();};t.appendChild(add);};
+    drawT();}
+  if(n.type==='station'){
+    F(g,n.batch&&n.batch.enabled?'Batch servers':'Lanes (servers)',numIn(n,'servers',{min:1,int:true,blank:1}));
+    distEditor(B,n,'service','Service time per soldier');
+    const o=h('div',{class:'grp'});B.appendChild(o);o.appendChild(h('div',{class:'gl'},'Options'));
+    const cap=!blankish(n.queueCap);
+    option(o,'Queue limit',cap,cap?`max ${n.queueCap}`:'',b=>{F(b,'Max in queue',numIn(n,'queueCap',{min:0,int:true,blank:0}));b.appendChild(h('div',{class:'note'},'When full, soldiers take a "when the queue is full" arrow, or leave if there is none.'));},v=>{n.queueCap=v?5:'';});
+    const rt=+n.pFail>0;
+    option(o,'Fail and retest',rt,rt?`${Math.round(n.pFail*100)}%, ${n.maxAttempts} tries`:'',b=>{F(b,'Chance an attempt fails',numIn(n,'pFail',{min:0,step:0.01}));F(b,'Attempts allowed',numIn(n,'maxAttempts',{min:1,int:true,blank:1}));
+      b.appendChild(h('div',{class:'note'},'A failed attempt with tries left goes back in line (or along a retest arrow). Failing the last try records a NO-GO.'));},v=>{n.pFail=v?0.1:0;n.maxAttempts=v?2:1;});
+    const br=n.breaks;
+    option(o,'Grader breaks',br.enabled,br.enabled?`${br.duration} min every ${br.every||'-'}`:'',b=>{F(b,'First break at',numIn(br,'first',{min:0}));F(b,'Repeat every',numIn(br,'every',{min:0,ph:'once'}));F(b,'Break length',numIn(br,'duration',{min:0}));
+      F(b,'Graders at a time',numIn(br,'servers',{min:1,int:true,blank:1}));F(b,'Stagger (min)',numIn(br,'stagger',{min:0}));
+      b.appendChild(h('div',{class:'note'},'A grader finishes the current soldier, then that lane closes for the break.'));},v=>{br.enabled=v;});
+    const bt=n.batch;
+    option(o,'Batch start',bt.enabled,bt.enabled?`${bt.min} to ${bt.max}${blankish(bt.timeout)?'':', '+bt.timeout+' min'}`:'',b=>{
+      const pr=h('div',{class:'params'});[['min','Start at (a)'],['max','At most (b)'],['timeout','Or after (min)']].forEach(([k,l])=>{const p=h('label',{class:'pin'},l);p.appendChild(numIn(bt,k,{min:k==='timeout'?0:1,int:k!=='timeout',ph:k==='timeout'?'never':''}));pr.appendChild(p);});b.appendChild(pr);
+      F(b,'Timing',selIn(bt,'mode',[['individual','Each soldier own time (mass start)'],['common','One time for the batch']]));
+      b.appendChild(h('div',{class:'note'},'A batch starts when a soldiers are waiting (up to b), or when the first has waited the time limit.'));},v=>{bt.enabled=v;});
+  }
+  if(n.type==='delay'){distEditor(B,n,'delay','Delay time');g.appendChild(h('div',{class:'note',style:'margin:0'},'No capacity limit. Use for rest, transitions and warm-up.'));}
+  if(n.type==='sink'){g.appendChild(h('div',{class:'note'},'Soldiers leave the system here and their time in system is recorded.'));}
+  if(n.type!=='sink'){const outs=model.edges.filter(e=>e.from===n.id);const r=h('div',{class:'grp outs'});B.appendChild(r);r.appendChild(h('div',{class:'gl'},'Routes out'));
+    if(!outs.length)r.appendChild(h('div',{class:'issue warn'},'No route out. Drag from the dot on the right edge of this block.'));
+    outs.forEach(e=>{const row=h('div',{class:'o'});const sp=h('span',{},'&rarr; '+esc(node(e.to)?.name||'?')+(e.cond&&e.cond!=='any'?` <em class="chip">${esc(e.cond==='type'?e.ctype:e.cond)}</em>`:''));sp.onclick=()=>select({kind:'edge',id:e.id});
+      const w=numIn(e,'p',{min:0});w.title='weight';row.append(sp,w);r.appendChild(row);});}
+}
+
+// ---------- code view ----------
+function hl(src){
+  const re=/(#[^\n]*)|("""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|'(?:[^'\\\n]|\\.)*')|\b(def|class|return|yield|from|with|as|if|else|elif|for|in|while|not|and|or|None|True|False|global|lambda|import|pass|try|except|break|continue)\b|\b(\d+(?:\.\d+)?)\b/g;
+  let out='',last=0,m,afterDef=false;
+  while((m=re.exec(src))){out+=escDef(src.slice(last,m.index));last=re.lastIndex;
+    if(m[1])out+=`<span class="c">${esc(m[1])}</span>`;else if(m[2])out+=`<span class="s">${esc(m[2])}</span>`;else if(m[3]){out+=`<span class="k">${m[3]}</span>`;}else out+=`<span class="n">${m[4]}</span>`;}
+  out+=escDef(src.slice(last));return out;
+  function escDef(t){return esc(t).replace(/^(\s*)([A-Za-z_][A-Za-z0-9_]*)(?=\()/,'$1$2');}}
+function codeLines(src,mark){const lines=hl(src).split('\n');return lines.map((l,i)=>`<span class="ln${mark&&mark(src.split('\n')[i])?' hl':''}">${l||' '}</span>`).join('');}
+function exportPy(){const g=CG.gen(model,{date:new Date().toISOString().slice(0,10)});const txt=g.header+'\n'+$('#runtime-src').textContent.trim()+'\n\n\n'+g.modelCode+'\n'+g.main+'\n';
+  download((model.name||'model').replace(/[^\w\-]+/g,'_')+'.py',txt,'text/x-python');}
+function drawCode(target){
+  const B=target||$('#insp .ibody');if(!B)return;B.innerHTML='';
+  const g=CG.gen(model);let src='',mark=null,note='';
+  if(sel&&sel.kind==='node'){src=g.blocks[sel.id]||'';note='This is the code that runs for this block. It updates as you edit.';}
+  else if(sel&&sel.kind==='edge'){const e=model.edges.find(x=>x.id===sel.id);src=g.blocks[e.from]||'';const to=JSON.stringify(g.keys[e.to]);mark=l=>l.includes(to)&&/return|walk/.test(l);note='Routing lives in the block the arrow leaves. Highlighted lines are this arrow.';}
+  else if(showRuntime){src=$('#runtime-src').textContent.trim();note='Runtime library shared by every model: statistics, event log, batch rule.';}
+  else{src=g.modelCode;note='The whole model. Export adds the runtime library and a main block.';}
+  const bar=h('div',{class:'codebar'});bar.appendChild(h('div',{class:'note'},note));
+  const cp=h('button',{class:'btn sm'},'Copy');cp.onclick=()=>{navigator.clipboard&&navigator.clipboard.writeText(src).then(()=>toast('Copied'));};
+  const ex=h('button',{class:'btn sm dark'},'Export .py');ex.onclick=exportPy;bar.append(cp,ex);B.appendChild(bar);
+  const pre=h('pre',{class:'code'});pre.innerHTML=codeLines(src,mark);B.appendChild(pre);
+  if(!sel){const l=h('button',{class:'lnk',style:'margin-top:10px'},showRuntime?'Show model code':'Show runtime library');l.onclick=()=>{showRuntime=!showRuntime;drawCode();};B.appendChild(l);}
+  const hlLine=pre.querySelector('.hl');if(hlLine)hlLine.scrollIntoView({block:'center'});
+}
+
+function checkModel(){
+  const iss=[];const N=model.nodes;
+  if(!N.length)return iss;
+  if(!N.some(n=>n.type==='source'))iss.push(['err','Add an Arrivals block.']);
+  if(!N.some(n=>n.type==='sink'))iss.push(['warn','Add an Exit block.']);
+  for(const n of N){if(n.type==='sink')continue;const outs=model.edges.filter(e=>e.from===n.id);
+    if(!outs.length)iss.push(['err',`"${n.name}" has no route out.`]);
+    else if(!outs.some(e=>(e.cond||'any')==='any'||e.cond==='type'))iss.push(['err',`"${n.name}" has no normal route out.`]);
+    const types=outs.filter(e=>e.cond==='type');
+    if(types.length&&!outs.some(e=>(e.cond||'any')==='any')){for(const t of allTypes())if(!types.some(e=>e.ctype===t))iss.push(['warn',`Soldier type "${t}" has no route out of "${n.name}".`]);}}
+  const seen=new Set(),st=N.filter(n=>n.type==='source').map(n=>n.id);while(st.length){const x=st.pop();if(seen.has(x))continue;seen.add(x);model.edges.filter(e=>e.from===x).forEach(e=>st.push(e.to));}
+  N.filter(n=>!seen.has(n.id)).forEach(n=>iss.push(['warn',`"${n.name}" can't be reached.`]));
+  return iss;}

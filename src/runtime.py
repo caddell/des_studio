@@ -1,0 +1,313 @@
+# =============================================================================
+# DES Studio runtime library
+# Bookkeeping that every model shares: random-number streams, the event log
+# used for animation, and time-weighted statistics. The model-specific SimPy
+# logic (what each soldier does at each element) is generated below it.
+# =============================================================================
+import simpy, random, math, json, statistics
+
+env = None        # simpy.Environment for the current replication
+R = None          # dict of random-number streams, one per element (+ "route")
+sim = None        # Sim object: log + system statistics
+stations = None   # dict of Station objects for the current replication
+
+
+class Soldier:
+    """One entity moving through the model, with its attributes."""
+    def __init__(self, sid, source, heat, stype, tidx, now):
+        self.id, self.source, self.heat, self.type, self.tidx = sid, source, heat, stype, tidx
+        self.arrive, self.exit, self.sink, self.how = now, None, '', ''
+        self.wait, self.svc, self.attempts, self.nogo = {}, {}, {}, []
+
+
+class Sim:
+    """Event log, random streams and system-level statistics for one replication."""
+    def __init__(self, nodes, seed, rep, run_length, warmup, log_on, log_cap=250000):
+        self.env = simpy.Environment()
+        base = int(seed) * 1000003 + int(rep) * 7919
+        self.R = {k: random.Random(base + 101 * (i + 1)) for i, k in enumerate(nodes)}
+        self.R['route'] = random.Random(base + 17)
+        self.idx = {k: i for i, k in enumerate(nodes)}
+        self.rep, self.T, self.W = rep, float(run_length), float(warmup)
+        self.log_on, self.log_cap, self.rows = log_on, log_cap, []
+        self.soldiers, self.n, self.area, self.last = [], 0, 0.0, 0.0
+        self.open_sources = 0
+        self.all_done = self.env.event()
+
+    def log(self, *row):
+        if self.log_on and len(self.rows) < self.log_cap:
+            self.rows.append([round(row[0], 4)] + list(row[1:]))
+
+    def _acc(self):
+        t0 = max(self.last, self.W)
+        if self.env.now > t0:
+            self.area += self.n * (self.env.now - t0)
+        self.last = self.env.now
+
+    def new_soldier(self, key, source, heat, types):
+        """Create a soldier at a source; its type is drawn from `types` [(name, weight), ...]."""
+        u, ti = self.R[key].random() * sum(w for _, w in types), 0
+        for j, (_, w) in enumerate(types):
+            u -= w
+            if u <= 0:
+                ti = j
+                break
+        s = Soldier(len(self.soldiers) + 1, source, heat, types[ti][0], ti, self.env.now)
+        self.soldiers.append(s)
+        self._acc(); self.n += 1
+        self.log(self.env.now, 0, s.id, self.idx[key], heat, ti)
+        return s
+
+    def source_done(self):
+        self.open_sources -= 1
+        self._check_done()
+
+    def _check_done(self):
+        if self.open_sources == 0 and self.n == 0 and not self.all_done.triggered:
+            self.all_done.succeed()
+
+    def leave(self, s, key, sink, how='exit'):
+        """Soldier leaves the system (exit, balk with nowhere to go, or dead end)."""
+        self.log(self.env.now, 6, s.id, self.idx[key])
+        s.exit, s.sink, s.how = self.env.now, sink, how
+        self._acc(); self.n -= 1
+        self._check_done()
+
+    def delay(self, s, key):
+        self.log(self.env.now, 4, s.id, self.idx[key])
+
+    def run(self):
+        env = self.env
+        env.run(until=simpy.AnyOf(env, [env.timeout(self.T), self.all_done]))
+        return self.results()
+
+    def results(self):
+        end, W = self.env.now, self.W
+        for st in stations.values():
+            st.acc()
+        self._acc()
+        span = max(end - W, 1e-9)
+        sts = [st.summary(span) for st in stations.values()]
+        done = [s for s in self.soldiers if s.exit is not None]
+        tis = [s.exit - s.arrive for s in done if s.arrive >= W and s.how == 'exit']
+        summary = {
+            'rep': self.rep, 'end': end, 'created': len(self.soldiers),
+            'exited': sum(1 for s in done if s.how == 'exit'),
+            'balked': sum(1 for s in done if s.how == 'balk'),
+            'wip': self.area / span, 'tis': (sum(tis) / len(tis)) if tis else 0.0,
+            'makespan': max((s.exit for s in done), default=0.0),
+            'thru': len(tis) / span * 60.0, 'nogo': sum(1 for s in self.soldiers if s.nogo),
+        }
+        ents = [{'eid': s.id, 'rep': self.rep, 'heat': s.heat, 'type': s.type, 'source': s.source,
+                 'arrive': round(s.arrive, 4), 'exit': None if s.exit is None else round(s.exit, 4),
+                 'sink': s.sink, 'how': s.how or 'in_system',
+                 'wait': {k: round(v, 4) for k, v in s.wait.items()},
+                 'svc': {k: round(v, 4) for k, v in s.svc.items()}, 'nogo': '|'.join(s.nogo)}
+                for s in self.soldiers]
+        return {'summary': summary, 'stations': sts, 'entities': ents, 'log': self.rows}
+
+
+def walk(s, frm, to, edge, t):
+    """Move a soldier along an arrow that takes t minutes."""
+    if t > 0:
+        sim.log(env.now, 5, s.id, sim.idx[frm], sim.idx[to], round(t, 4), edge)
+        yield env.timeout(t)
+    return to
+
+
+def soldier(s, where, steps):
+    """A soldier's whole life: run each element's step until one returns None."""
+    while where is not None:
+        r = steps[where](s)
+        where = (yield from r) if hasattr(r, 'send') else r
+
+
+class Batch:
+    """General bulk service rule (a, b) with a timeout T."""
+    def __init__(self, min=1, max=1, timeout=None, common_time=None):
+        self.a, self.b, self.T, self.common_time = min, max, timeout, common_time
+
+
+class Station:
+    """A queue in front of `servers` identical lanes, with statistics."""
+    def __init__(self, key, name, servers=1, queue_cap=None, batch=None):
+        self.key, self.name, self.c = key, name, servers
+        self.queue_cap, self.batch = queue_cap, batch
+        self.lanes = simpy.PriorityResource(env, capacity=servers)   # priority 0 = break, 1 = soldier
+        self.free = list(range(servers))
+        self.nq = self.nb = self.nbrk = 0
+        self.aq = self.ab = self.abrk = 0.0
+        self.last, self.maxq = 0.0, 0
+        self.waits, self.svcs, self.bsizes = [], [], []
+        self.served = self.balked = self.retests = self.nogo = 0
+        self.bq, self.pending_breaks = [], []
+
+    # --- time-weighted statistics -------------------------------------------
+    def acc(self):
+        t0 = max(self.last, sim.W)
+        if env.now > t0:
+            dt = env.now - t0
+            self.aq += self.nq * dt; self.ab += self.nb * dt; self.abrk += self.nbrk * dt
+        self.last = env.now
+
+    # --- queue --------------------------------------------------------------
+    def full(self):
+        if self.queue_cap is None:
+            return False
+        return self.nq >= self.queue_cap and (self.batch is not None or self.nb + self.nbrk >= self.c)
+
+    def balk(self, s):
+        if env.now >= sim.W:
+            self.balked += 1
+        sim.log(env.now, 7, s.id, sim.idx[self.key])
+
+    def arrive(self, s):
+        self.acc(); self.nq += 1; self.maxq = max(self.maxq, self.nq)
+        sim.log(env.now, 1, s.id, sim.idx[self.key])
+        return env.now
+
+    # --- one soldier per lane -----------------------------------------------
+    def start(self, s):
+        self.acc(); self.nq -= 1; self.nb += 1
+        lane = self.free.pop(0)
+        sim.log(env.now, 2, s.id, sim.idx[self.key], lane)
+        return lane
+
+    def finish(self, s, lane, tq, d, p_fail=0.0, max_attempts=1):
+        """Record service, free the lane, and decide pass / retest / NO-GO."""
+        self.acc(); self.nb -= 1
+        self.free.append(lane); self.free.sort()
+        return self._record(s, lane, tq, d, p_fail, max_attempts)
+
+    def _record(self, s, lane, tq, d, p_fail, max_attempts):
+        wait = env.now - d - tq
+        if tq >= sim.W:
+            self.waits.append(wait); self.svcs.append(d); self.served += 1
+        s.wait[self.name] = s.wait.get(self.name, 0.0) + wait
+        s.svc[self.name] = s.svc.get(self.name, 0.0) + d
+        s.attempts[self.key] = s.attempts.get(self.key, 0) + 1
+        outcome, code = 'pass', 0
+        if p_fail > 0 and sim.R[self.key].random() < p_fail:
+            if s.attempts[self.key] < max_attempts:
+                outcome, code = 'retest', 1
+                if tq >= sim.W:
+                    self.retests += 1
+            else:
+                s.nogo.append(self.name); code = 2
+                if tq >= sim.W:
+                    self.nogo += 1
+        sim.log(env.now, 3, s.id, sim.idx[self.key], lane, code)
+        return outcome
+
+    # --- batches ------------------------------------------------------------
+    def join_batch(self, s):
+        """Wait until the batch rule releases this soldier. Returns (lane, batch, common time)."""
+        ev = env.event()
+        self.bq.append((s, env.now, ev))
+        if self.batch.T is not None:
+            env.process(self._timer())
+        self._dispatch()
+        lane, group, d = yield ev
+        sim.log(env.now, 2, s.id, sim.idx[self.key], lane)
+        return lane, group, d
+
+    def _timer(self):
+        yield env.timeout(self.batch.T)
+        self._dispatch()
+
+    def _dispatch(self):
+        B = self.batch
+        while self.free:
+            if self.pending_breaks:
+                self.pending_breaks.pop(0).succeed(self.free.pop(0))
+                continue
+            if not self.bq:
+                break
+            timed_out = B.T is not None and env.now - self.bq[0][1] >= B.T - 1e-9
+            if len(self.bq) < B.a and not timed_out:
+                break
+            take, self.bq = self.bq[:B.b], self.bq[B.b:]
+            lane = self.free.pop(0)
+            self.acc(); self.nq -= len(take); self.nb += 1
+            flag = 1 if len(take) < B.a else 0
+            if env.now >= sim.W:
+                self.bsizes.append([len(take), flag])
+            sim.log(env.now, 10, -1, sim.idx[self.key], lane, len(take), flag)
+            d = B.common_time() if B.common_time else None
+            group = {'left': len(take)}
+            for (_s, _tq, ev) in take:
+                ev.succeed((lane, group, d))
+
+    def finish_batch(self, s, lane, group, tq, d, p_fail=0.0, max_attempts=1):
+        """The batch's lane frees up when its last soldier finishes."""
+        group['left'] -= 1
+        if group['left'] == 0:
+            self.acc(); self.nb -= 1
+            self.free.append(lane); self.free.sort()
+            sim.log(env.now, 11, -1, sim.idx[self.key], lane)
+            self._dispatch()
+        return self._record(s, lane, tq, d, p_fail, max_attempts)
+
+    # --- grader breaks --------------------------------------------------------
+    def grader_break(self, duration, delay=0):
+        """One grader goes on break: finishes the current soldier, then the lane closes."""
+        yield env.timeout(delay)
+        if self.batch is not None:
+            ev = env.event(); self.pending_breaks.append(ev); self._dispatch()
+            lane = yield ev
+            req = None
+        else:
+            req = self.lanes.request(priority=0)
+            yield req
+            lane = self.free.pop(0)
+        self.acc(); self.nbrk += 1
+        sim.log(env.now, 8, -1, sim.idx[self.key], lane)
+        yield env.timeout(duration)
+        self.acc(); self.nbrk -= 1
+        self.free.append(lane); self.free.sort()
+        sim.log(env.now, 9, -1, sim.idx[self.key], lane)
+        if req is not None:
+            self.lanes.release(req)
+        else:
+            self._dispatch()
+
+    def summary(self, span):
+        b = self.bsizes
+        return {'id': self.key, 'name': self.name, 'c': self.c,
+                'util': self.ab / (self.c * span), 'brk': self.abrk / (self.c * span),
+                'Lq': self.aq / span, 'Wq': (sum(self.waits) / len(self.waits)) if self.waits else 0.0,
+                'maxq': self.maxq, 'served': self.served, 'balked': self.balked,
+                'retests': self.retests, 'nogo': self.nogo,
+                'svc': (sum(self.svcs) / len(self.svcs)) if self.svcs else 0.0,
+                'isBatch': self.batch is not None, 'batches': len(b),
+                'bsize': (sum(x[0] for x in b) / len(b)) if b else 0.0,
+                'timeouts': sum(x[1] for x in b), 'bsizes': b}
+
+
+def lognormal(rng, mean, sd):
+    """Lognormal parameterized by the mean and sd of the variable itself."""
+    s2 = math.log(1 + (sd * sd) / (mean * mean))
+    return rng.lognormvariate(math.log(mean) - s2 / 2, math.sqrt(s2))
+
+
+def print_summary(results):
+    """Mean and 95% t-interval across replications for each station and the system."""
+    T = [0, 12.706, 4.303, 3.182, 2.776, 2.571, 2.447, 2.365, 2.306, 2.262, 2.228, 2.201, 2.179, 2.160,
+         2.145, 2.131, 2.120, 2.110, 2.101, 2.093, 2.086, 2.080, 2.074, 2.069, 2.064, 2.060, 2.056, 2.052,
+         2.048, 2.045, 2.042]
+    def ci(xs):
+        n, m = len(xs), statistics.fmean(xs)
+        hw = (T[n - 1] if n <= 31 else 1.96) * statistics.stdev(xs) / math.sqrt(n) if n > 1 else float('nan')
+        return f"{m:9.3f} ± {hw:7.3f}"
+    print(f"\n{len(results)} replications, 95% t-intervals\n")
+    print(f"{'Station':28s}{'Utilization':>22s}{'Avg queue':>22s}{'Avg wait':>22s}")
+    for j, st in enumerate(results[0]['stations']):
+        col = lambda k: ci([r['stations'][j][k] for r in results])
+        print(f"{st['name'][:27]:28s}{col('util'):>22s}{col('Lq'):>22s}{col('Wq'):>22s}")
+    print()
+    for k, label in [('tis', 'Avg time in system'), ('makespan', 'Makespan'), ('thru', 'Throughput per hour'), ('wip', 'Avg number in system')]:
+        print(f"{label:28s}{ci([r['summary'][k] for r in results]):>22s}")
+
+
+def run_json(seed, rep, run_length, warmup, log_on):
+    return json.dumps(run_replication(seed, rep, run_length, warmup, log_on))
