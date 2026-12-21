@@ -58,6 +58,7 @@ function modelSetup(B){
   B.appendChild(h('div',{class:'note',style:'margin-top:12px'},'Times are in minutes. Click any block or arrow to edit it, or open SimPy code to read the model as Python.'));
 }
 
+const isZeroDist=d=>!d||(d.type==='constant'&&!(+d.value>0));
 function poolSetup(B,p){
   p.breaks=p.breaks||{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0};
   const g=h('div',{class:'grp',style:'border:0;padding-top:4px'});B.appendChild(g);
@@ -67,6 +68,8 @@ function poolSetup(B,p){
   if(!users.length)u.appendChild(h('div',{class:'note',style:'margin:0'},'None yet. Select a station and choose this resource under "Staffed by".'));
   users.forEach(n=>{const r=h('div',{class:'o'});const sp=h('span',{},esc(n.name)+(+n.staff.units>1?` <em class="chip">${n.staff.units} each</em>`:''));sp.onclick=()=>select({kind:'node',id:n.id});r.appendChild(sp);u.appendChild(r);});
   const o=h('div',{class:'grp'});B.appendChild(o);o.appendChild(h('div',{class:'gl'},'Options'));
+  const wk=!isZeroDist(p.walk);
+  option(o,'Walk time',wk,wk?distLabel(p.walk)+' min each way':'',b=>{distEditor(b,p,'walk','Minutes between the pool and a station, each way');b.appendChild(h('div',{class:'note'},'Soldiers wait while a grader walks over, and the grader is unavailable while walking back. Handing off at the same station takes no walk.'));},v=>{p.walk=v?{type:'uniform',min:0.5,max:1.5}:{type:'constant',value:0};});
   const br=p.breaks;option(o,'Breaks',br.enabled,br.enabled?`${br.duration} min every ${br.every||'-'}`:'',b=>{F(b,'First break at',numIn(br,'first',{min:0}));F(b,'Repeat every',numIn(br,'every',{min:0,ph:'once'}));F(b,'Break length',numIn(br,'duration',{min:0}));F(b,'How many at a time',numIn(br,'servers',{min:1,int:true,blank:1}));F(b,'Stagger (min)',numIn(br,'stagger',{min:0}));
     b.appendChild(h('div',{class:'note'},'A unit finishes its current soldier, then goes on break.'));},v=>{br.enabled=v;});
   B.appendChild(h('div',{class:'note',style:'margin-top:10px'},'Gold cells are idle units waiting in the pool. When a station borrows one, it travels with the soldier and the cell empties until it comes back.'));

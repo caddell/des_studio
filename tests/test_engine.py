@@ -85,4 +85,10 @@ paths = [busy_path(r) for r in S]
 check('T12 never more than 2 graders out, all back in the pool at the end', all(m <= 2 and e == 0 for m, e in paths), str(paths[:3]))
 check('T12 every soldier finished (no stranded graders)', all(r['summary']['exited'] == 380 for r in S), str([r['summary']['exited'] for r in S][:3]))
 
+# T13: optional walk time
+r = reps('t13', 1, 200, 0)[0]
+check('T13 walk time: each soldier waits exactly 1 min and spends 3 min in system', abs(r['stations'][0]['Wq'] - 1) < 1e-9 and abs(r['summary']['tis'] - 3) < 1e-9,
+      f"Wq {r['stations'][0]['Wq']}, tis {r['summary']['tis']}")
+check('T13 walk time: grader busy 4 min per soldier (19 of 43 min, last walk back cut by run end)', abs(r['pools'][0]['util'] - 19 / 43) < 1e-9, f"{r['pools'][0]['util']:.6f}")
+
 sys.exit(0 if ok else 1)

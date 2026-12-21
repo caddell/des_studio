@@ -220,7 +220,7 @@ p.lead{color:var(--ink2);max-width:880px;margin:0 0 16px}
   <hr>
   <button data-a="export">Export SimPy code (.py)<small>Runs anywhere with Python and SimPy</small></button>
   <hr>
-  <div class="ver">DES Studio 3.0.0</div>
+  <div class="ver">DES Studio 2.1.0</div>
 </div>
 <input type="file" id="fileIn" accept=".json,application/json" hidden>
 <main>
@@ -306,6 +306,7 @@ class Sim:
     def __init__(self, nodes, seed, rep, run_length, warmup, log_on, log_cap=250000):
         self.env = simpy.Environment()
         base = int(seed) * 1000003 + int(rep) * 7919
+        self.base = base
         self.R = {k: random.Random(base + 101 * (i + 1)) for i, k in enumerate(nodes)}
         self.R['route'] = random.Random(base + 17)
         self.idx = {k: i for i, k in enumerate(nodes)}
@@ -632,9 +633,11 @@ class Station:
 
 class Pool:
     """A shared resource: `count` identical units (graders, medics) that stations borrow."""
-    def __init__(self, key, name, count):
+    def __init__(self, key, name, count, walk=None):
         self.key, self.name, self.c = key, name, count
         self.idx = sim.npools; sim.npools += 1   # position in the event log
+        self.walk = walk                          # optional: walk(rng) = minutes between the pool and a station
+        self.rng = random.Random(sim.base + 7907 * (self.idx + 1) + 3)
         self.res = simpy.PriorityResource(env, capacity=count)   # priority 0 = break, 1 = soldier
         self.nbusy = self.nbrk = self.nwait = 0
         self.abusy = self.abrk = self.aw = 0.0
@@ -664,12 +667,15 @@ class Pool:
                 st.unit_waiters.append(w)
             env.process(self._fetch(w))
             src, reqs = yield w['ev']
-        self.acc(); self.nwait -= 1
+        d = self.walk(self.rng) if (src == 0 and self.walk) else 0.0
         if src == 0:
             self.nbusy += units                                            # came from the pool
+        sim.log(env.now, 12, s.id, self.idx, units, src, sim.idx.get(s.at, -1), round(d, 4))
+        if d > 0:
+            yield env.timeout(d)                                           # the grader walks over
+        self.acc(); self.nwait -= 1
         if t0 >= sim.W:
             self.waits.append(env.now - t0); self.seizes += 1
-        sim.log(env.now, 12, s.id, self.idx, units, src, sim.idx.get(s.at, -1))
         return reqs
 
     def _fetch(self, w):
@@ -705,8 +711,18 @@ class Pool:
                 st.kept.extend(reqs)
                 sim.log(env.now, 13, s.id, self.idx, len(reqs), 1, node)
                 return
+        d = self.walk(self.rng) if self.walk else 0.0
+        sim.log(env.now, 13, s.id, self.idx, len(reqs), 0, node, round(d, 4))
+        if d > 0:
+            env.process(self._walk_back(reqs, d))                          # busy until back in the pool
+            return
         self.acc(); self.nbusy -= len(reqs)
-        sim.log(env.now, 13, s.id, self.idx, len(reqs), 0, node)
+        for req in reqs:
+            self.res.release(req)
+
+    def _walk_back(self, reqs, d):
+        yield env.timeout(d)
+        self.acc(); self.nbusy -= len(reqs)
         for req in reqs:
             self.res.release(req)
 
@@ -776,7 +792,7 @@ const SERIES = ['--s1','--s2','--s3','--s4','--s5','--s6','--s7','--s8'].map(v=>
 const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
 const SIZE = {source:[150,58], station:[160,80], delay:[140,74], custom:[160,70], sink:[118,54]};
-const VERSION = '3.0.0';
+const VERSION = '2.1.0';
 function poolSize(p){const c=Math.max(1,Math.round(+p.count||1)),per=Math.min(c,10),rows=Math.ceil(Math.min(c,40)/10);return [Math.max(150,per*14+28),58+rows*14];}
 const STARTER_CODE = 'def step(s):\n    """Describe what happens here."""\n    yield env.timeout(rng.uniform(1, 2))   # rng = this block\'s random stream\n    return next_block(s)\n';
 const DIST_PARAMS = {exponential:['mean'], normal:['mean','sd'], triangular:['min','mode','max'], uniform:['min','max'], lognormal:['mean','sd'], constant:['value']};
@@ -1081,9 +1097,9 @@ const CG = (() => {
     if (pools.length) {
       poolLines.push('# ' + '-'.repeat(3) + ' Shared resources ' + '-'.repeat(40), '',
         'def build_pools():', '    """Create every shared resource for one replication."""', '    return {',
-        ...pools.map(p => `        ${str(PK[p.id])}: Pool(${str(PK[p.id])}, ${str(p.name)}, count=${Math.max(1, Math.round(+p.count || 1))}),`), '    }');
+        ...pools.map(p => `        ${str(PK[p.id])}: Pool(${str(PK[p.id])}, ${str(p.name)}, count=${Math.max(1, Math.round(+p.count || 1))}${isZero(p.walk) ? '' : `, walk=lambda r: ${sample(p.walk, 'r')}`}),`), '    }');
       for (const p of pools) { const br = p.breaks;
-        poolCode[p.id] = ['# built in build_pools():', `#     ${str(PK[p.id])}: Pool(${str(PK[p.id])}, ${str(p.name)}, count=${Math.max(1, Math.round(+p.count || 1))})`, '', '# a station borrows units like this:', `#     units = yield from pools[${str(PK[p.id])}].seize(s, 1)`, `#     ...`, `#     pools[${str(PK[p.id])}].release(s, units)`];
+        poolCode[p.id] = ['# built in build_pools():', `#     ${str(PK[p.id])}: Pool(${str(PK[p.id])}, ${str(p.name)}, count=${Math.max(1, Math.round(+p.count || 1))}${isZero(p.walk) ? '' : `, walk=lambda r: ${sample(p.walk, 'r')}`})`, ...(isZero(p.walk) ? [] : ['# walk: minutes for a grader to walk between the pool and a station, each way']), '', '# a station borrows units like this:', `#     units = yield from pools[${str(PK[p.id])}].seize(s, 1)`, `#     ...`, `#     pools[${str(PK[p.id])}].release(s, units)`];
         if (br && br.enabled) { const every = +br.every || 0, g = Math.max(1, Math.round(+br.servers || 1));
           poolLines.push(...breakLines(br, 'pool.grader_break', `breaks_${PK[p.id]}`, doc(`${p.name} breaks: ${g} at a time for ${br.duration} min, first at ${br.first} min${every > 0 ? ', every ' + every + ' min' : ''}.`), [`    pool = pools[${str(PK[p.id])}]`]));
           poolCode[p.id].push(...breakLines(br, 'pool.grader_break', `breaks_${PK[p.id]}`, doc(`${p.name} breaks: ${g} at a time for ${br.duration} min, first at ${br.first} min${every > 0 ? ', every ' + every + ' min' : ''}.`), [`    pool = pools[${str(PK[p.id])}]`]));
@@ -1348,6 +1364,7 @@ function modelSetup(B){
   B.appendChild(h('div',{class:'note',style:'margin-top:12px'},'Times are in minutes. Click any block or arrow to edit it, or open SimPy code to read the model as Python.'));
 }
 
+const isZeroDist=d=>!d||(d.type==='constant'&&!(+d.value>0));
 function poolSetup(B,p){
   p.breaks=p.breaks||{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0};
   const g=h('div',{class:'grp',style:'border:0;padding-top:4px'});B.appendChild(g);
@@ -1357,6 +1374,8 @@ function poolSetup(B,p){
   if(!users.length)u.appendChild(h('div',{class:'note',style:'margin:0'},'None yet. Select a station and choose this resource under "Staffed by".'));
   users.forEach(n=>{const r=h('div',{class:'o'});const sp=h('span',{},esc(n.name)+(+n.staff.units>1?` <em class="chip">${n.staff.units} each</em>`:''));sp.onclick=()=>select({kind:'node',id:n.id});r.appendChild(sp);u.appendChild(r);});
   const o=h('div',{class:'grp'});B.appendChild(o);o.appendChild(h('div',{class:'gl'},'Options'));
+  const wk=!isZeroDist(p.walk);
+  option(o,'Walk time',wk,wk?distLabel(p.walk)+' min each way':'',b=>{distEditor(b,p,'walk','Minutes between the pool and a station, each way');b.appendChild(h('div',{class:'note'},'Soldiers wait while a grader walks over, and the grader is unavailable while walking back. Handing off at the same station takes no walk.'));},v=>{p.walk=v?{type:'uniform',min:0.5,max:1.5}:{type:'constant',value:0};});
   const br=p.breaks;option(o,'Breaks',br.enabled,br.enabled?`${br.duration} min every ${br.every||'-'}`:'',b=>{F(b,'First break at',numIn(br,'first',{min:0}));F(b,'Repeat every',numIn(br,'every',{min:0,ph:'once'}));F(b,'Break length',numIn(br,'duration',{min:0}));F(b,'How many at a time',numIn(br,'servers',{min:1,int:true,blank:1}));F(b,'Stagger (min)',numIn(br,'stagger',{min:0}));
     b.appendChild(h('div',{class:'note'},'A unit finishes its current soldier, then goes on break.'));},v=>{br.enabled=v;});
   B.appendChild(h('div',{class:'note',style:'margin-top:10px'},'Gold cells are idle units waiting in the pool. When a station borrows one, it travels with the soldier and the cell empties until it comes back.'));
@@ -1598,7 +1617,7 @@ let runError=null;
 function clockStr(t){const m=/^(\d{1,2}):(\d{2})$/.exec((model.settings||{}).clockStart||'');if(!m)return '';let tot=(+m[1])*60+(+m[2])+t;tot=((tot%1440)+1440)%1440;return String(Math.floor(tot/60)).padStart(2,'0')+':'+String(Math.floor(tot%60)).padStart(2,'0');}
 function loadModel(m){stopPlay();model=m;sel=null;results=null;anim=null;
   model.settings=Object.assign({reps:10,seed:12345,runLength:480,warmup:0,clockStart:'08:00'},model.settings||{});
-  model.pools=(model.pools||[]).map(p=>Object.assign({count:1,breaks:{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0}},p));
+  model.pools=(model.pools||[]).map(p=>Object.assign({count:1,walk:{type:'constant',value:0},breaks:{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0}},p));
   model.pools.forEach((p,i)=>{if(p.x==null){const xs=model.nodes.map(n=>n.x),ys=model.nodes.map(n=>n.y);p.x=(xs.length?Math.min(...xs):200)+i*180;p.y=(ys.length?Math.min(...ys):200)-110;}});
   for(const n of model.nodes){if(n.type==='custom')n.code=n.code??STARTER_CODE;
     if(n.type==='station'){n.staff=n.staff||{pool:'',units:1,until:''};n.breaks=n.breaks||{enabled:false,first:60,every:120,duration:10,servers:1,stagger:0};n.batch=n.batch||{enabled:false,min:10,max:20,timeout:10,mode:'individual'};n.queueCap=n.queueCap??'';n.pFail=n.pFail||0;n.maxAttempts=n.maxAttempts||1;}
@@ -1629,10 +1648,11 @@ function buildAnim(){
     if(code===10||code===11){const k=nodeId+'#b'+row[4];(brk[k]=brk[k]||[]);if(code===10)brk[k].push([t,Infinity,row[5],row[6]]);else{const a=brk[k];if(a.length)a[a.length-1][1]=t;}continue;}
     if(code===12||code===13){const e=ensure(eid),k=row[4],local=!!row[5],at=ids[row[6]];
       // a unit from the pool flies to the station first; one handed over at the station appears at once
-      (e.hold=e.hold||[]).push(code===12?[local?t:t+FLY,k]:[t,-k]);
-      if(!local&&at)flights.push([t,ni,at,code===12?1:-1,k]);
+      const dur=+row[7]>0?+row[7]:FLY;   // real walk time when set, otherwise a short animation-only flight
+      (e.hold=e.hold||[]).push(code===12?[local?t:t+dur,k]:[t,-k]);
+      if(!local&&at)flights.push([t,ni,at,code===12?1:-1,k,dur]);
       if(local&&at)(park[at]=park[at]||[]).push([t,code===13?k:-k]);
-      (pev[ni]=pev[ni]||[]).push([t,local?0:(code===12?k:-k),0,(!local&&code===13)?k:0]);continue;}
+      (pev[ni]=pev[ni]||[]).push([t,local?0:(code===12?k:-k),0,(!local&&code===13)?k:0,dur]);continue;}
     if(code===14||code===15){(pev[ni]=pev[ni]||[]).push([t,0,code===14?1:-1,0]);continue;}
     if(code===8||code===9){const k=nodeId+'#'+row[4];(brk[k]=brk[k]||[]);if(code===8)brk[k].push([t,Infinity]);else{const a=brk[k];if(a.length)a[a.length-1][1]=t;}continue;}
     const e=ensure(eid);let s=null;
@@ -1645,7 +1665,7 @@ function buildAnim(){
   const list=[...ents.values()].sort((a,b)=>a.t0-b.t0);
   const sinkT={};list.forEach(e=>{if(e.t1<Infinity){const s=e.st[e.st.length-1].n;(sinkT[s]=sinkT[s]||[]).push(e.t1);}});Object.values(sinkT).forEach(a=>a.sort((x,y)=>x-y));
   const tEnd=r0.summary.end;
-  const pools=(results.model.pools||[]).map((p,i)=>{const ev=pev[i]||[];const ts=[],busy=[],brk=[],back=[];let b=0,k=0;for(const [t,db,dk,rb] of ev){b+=db;k+=dk;ts.push(t);busy.push(b);brk.push(k);if(rb)back.push([t,rb]);}return {id:p.id,name:p.name,c:Math.max(1,Math.round(+p.count||1)),ts,busy,brk,back};});
+  const pools=(results.model.pools||[]).map((p,i)=>{const ev=pev[i]||[];const ts=[],busy=[],brk=[],back=[];let b=0,k=0;for(const [t,db,dk,rb,du] of ev){b+=db;k+=dk;ts.push(t);busy.push(b);brk.push(k);if(rb)back.push([t,rb,du||FLY]);}return {id:p.id,name:p.name,c:Math.max(1,Math.round(+p.count||1)),ts,busy,brk,back};});
   list.forEach(e=>{if(e.hold)e.hold.sort((a,b)=>a[0]-b[0]);});
   const parked={};for(const id in park){let c=0;const ts=[],n=[];for(const [t,d] of park[id]){c+=d;ts.push(t);n.push(c);}parked[id]={ts,n};}
   anim={list,brk,sinkT,tEnd,t:0,pools,flights,parked,truncated:r0.log.length>=250000};
@@ -1689,11 +1709,11 @@ function drawFrame(t,force){
   for(let i=k;i<pool.length;i++)pool[i].setAttribute('visibility','hidden');
   // units parked at a station (staying while soldiers wait) and units flying to or from their pool
   for(const id in anim.parked){const ne=nodeEls[id],P=anim.parked[id];if(!ne)continue;const i=bs(P.ts,t);const c=i<0?0:Math.min(P.n[i],6);for(let j=0;j<c;j++)diamond(ne.b.x+ne.b.w-10-j*8,ne.b.y+9);}
-  for(const [t0,pi,at,dir] of anim.flights){if(t0>t)break;if(t>=t0+FLY)continue;const rp=(results.model.pools||[])[pi];const pe=rp&&poolEls[rp.id],ne=nodeEls[at];if(!pe||!ne)continue;
-    const a=[pe.b.x+pe.b.w/2,pe.b.y+pe.b.h/2],z=[ne.b.x+ne.b.w/2,ne.b.y+ne.b.h/2];let u=(t-t0)/FLY;u=u*u*(3-2*u);if(dir<0)u=1-u;
+  for(const [t0,pi,at,dir,,du] of anim.flights){if(t0>t)break;if(t>=t0+du)continue;const rp=(results.model.pools||[])[pi];const pe=rp&&poolEls[rp.id],ne=nodeEls[at];if(!pe||!ne)continue;
+    const a=[pe.b.x+pe.b.w/2,pe.b.y+pe.b.h/2],z=[ne.b.x+ne.b.w/2,ne.b.y+ne.b.h/2];let u=(t-t0)/du;u=u*u*(3-2*u);if(dir<0)u=1-u;
     const lift=-28*Math.sin(Math.PI*u);diamond(a[0]+(z[0]-a[0])*u,a[1]+(z[1]-a[1])*u+lift);}
   for(let i=kuG;i<unitPool.length;i++)unitPool[i].setAttribute('visibility','hidden');
-  (results.model.pools||[]).forEach((rp,pi)=>{const pe=poolEls[rp.id],ap=anim.pools[pi];if(!pe||!ap)return;const i=bs(ap.ts,t);const b=i<0?0:ap.busy[i],kb=i<0?0:ap.brk[i];let fly=0;for(const [bt,n] of ap.back){if(bt>t)break;if(t<bt+FLY)fly+=n;}const idle=Math.max(0,pe.c-b-kb-fly);
+  (results.model.pools||[]).forEach((rp,pi)=>{const pe=poolEls[rp.id],ap=anim.pools[pi];if(!pe||!ap)return;const i=bs(ap.ts,t);const b=i<0?0:ap.busy[i],kb=i<0?0:ap.brk[i];let fly=0;for(const [bt,n,du] of ap.back){if(bt>t)break;if(t<bt+du)fly+=n;}const idle=Math.max(0,pe.c-b-kb-fly);
     pe.cells.forEach((r,j)=>{const x=j*pe.c/pe.cells.length;const st=x<idle?'idle':(x<idle+kb?'brk':'out');r.setAttribute('fill',st==='idle'?'#c9a227':(st==='brk'?'#6a4ce2':'#ffffff'));r.setAttribute('stroke',st==='brk'?'#6a4ce2':(st==='idle'?'#8a6a00':'#d9c27a'));r.setAttribute('stroke-dasharray',st==='out'?'2 2':'');});
     pe.cnt.textContent=`${idle} in pool · ${b} out`+(kb?` · ${kb} on break`:'');});
   for(const n of model.nodes){const ne=nodeEls[n.id];if(!ne)continue;

@@ -89,7 +89,7 @@ let runError=null;
 function clockStr(t){const m=/^(\d{1,2}):(\d{2})$/.exec((model.settings||{}).clockStart||'');if(!m)return '';let tot=(+m[1])*60+(+m[2])+t;tot=((tot%1440)+1440)%1440;return String(Math.floor(tot/60)).padStart(2,'0')+':'+String(Math.floor(tot%60)).padStart(2,'0');}
 function loadModel(m){stopPlay();model=m;sel=null;results=null;anim=null;
   model.settings=Object.assign({reps:10,seed:12345,runLength:480,warmup:0,clockStart:'08:00'},model.settings||{});
-  model.pools=(model.pools||[]).map(p=>Object.assign({count:1,breaks:{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0}},p));
+  model.pools=(model.pools||[]).map(p=>Object.assign({count:1,walk:{type:'constant',value:0},breaks:{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0}},p));
   model.pools.forEach((p,i)=>{if(p.x==null){const xs=model.nodes.map(n=>n.x),ys=model.nodes.map(n=>n.y);p.x=(xs.length?Math.min(...xs):200)+i*180;p.y=(ys.length?Math.min(...ys):200)-110;}});
   for(const n of model.nodes){if(n.type==='custom')n.code=n.code??STARTER_CODE;
     if(n.type==='station'){n.staff=n.staff||{pool:'',units:1,until:''};n.breaks=n.breaks||{enabled:false,first:60,every:120,duration:10,servers:1,stagger:0};n.batch=n.batch||{enabled:false,min:10,max:20,timeout:10,mode:'individual'};n.queueCap=n.queueCap??'';n.pFail=n.pFail||0;n.maxAttempts=n.maxAttempts||1;}

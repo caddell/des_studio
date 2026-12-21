@@ -7,10 +7,11 @@ function buildAnim(){
     if(code===10||code===11){const k=nodeId+'#b'+row[4];(brk[k]=brk[k]||[]);if(code===10)brk[k].push([t,Infinity,row[5],row[6]]);else{const a=brk[k];if(a.length)a[a.length-1][1]=t;}continue;}
     if(code===12||code===13){const e=ensure(eid),k=row[4],local=!!row[5],at=ids[row[6]];
       // a unit from the pool flies to the station first; one handed over at the station appears at once
-      (e.hold=e.hold||[]).push(code===12?[local?t:t+FLY,k]:[t,-k]);
-      if(!local&&at)flights.push([t,ni,at,code===12?1:-1,k]);
+      const dur=+row[7]>0?+row[7]:FLY;   // real walk time when set, otherwise a short animation-only flight
+      (e.hold=e.hold||[]).push(code===12?[local?t:t+dur,k]:[t,-k]);
+      if(!local&&at)flights.push([t,ni,at,code===12?1:-1,k,dur]);
       if(local&&at)(park[at]=park[at]||[]).push([t,code===13?k:-k]);
-      (pev[ni]=pev[ni]||[]).push([t,local?0:(code===12?k:-k),0,(!local&&code===13)?k:0]);continue;}
+      (pev[ni]=pev[ni]||[]).push([t,local?0:(code===12?k:-k),0,(!local&&code===13)?k:0,dur]);continue;}
     if(code===14||code===15){(pev[ni]=pev[ni]||[]).push([t,0,code===14?1:-1,0]);continue;}
     if(code===8||code===9){const k=nodeId+'#'+row[4];(brk[k]=brk[k]||[]);if(code===8)brk[k].push([t,Infinity]);else{const a=brk[k];if(a.length)a[a.length-1][1]=t;}continue;}
     const e=ensure(eid);let s=null;
@@ -23,7 +24,7 @@ function buildAnim(){
   const list=[...ents.values()].sort((a,b)=>a.t0-b.t0);
   const sinkT={};list.forEach(e=>{if(e.t1<Infinity){const s=e.st[e.st.length-1].n;(sinkT[s]=sinkT[s]||[]).push(e.t1);}});Object.values(sinkT).forEach(a=>a.sort((x,y)=>x-y));
   const tEnd=r0.summary.end;
-  const pools=(results.model.pools||[]).map((p,i)=>{const ev=pev[i]||[];const ts=[],busy=[],brk=[],back=[];let b=0,k=0;for(const [t,db,dk,rb] of ev){b+=db;k+=dk;ts.push(t);busy.push(b);brk.push(k);if(rb)back.push([t,rb]);}return {id:p.id,name:p.name,c:Math.max(1,Math.round(+p.count||1)),ts,busy,brk,back};});
+  const pools=(results.model.pools||[]).map((p,i)=>{const ev=pev[i]||[];const ts=[],busy=[],brk=[],back=[];let b=0,k=0;for(const [t,db,dk,rb,du] of ev){b+=db;k+=dk;ts.push(t);busy.push(b);brk.push(k);if(rb)back.push([t,rb,du||FLY]);}return {id:p.id,name:p.name,c:Math.max(1,Math.round(+p.count||1)),ts,busy,brk,back};});
   list.forEach(e=>{if(e.hold)e.hold.sort((a,b)=>a[0]-b[0]);});
   const parked={};for(const id in park){let c=0;const ts=[],n=[];for(const [t,d] of park[id]){c+=d;ts.push(t);n.push(c);}parked[id]={ts,n};}
   anim={list,brk,sinkT,tEnd,t:0,pools,flights,parked,truncated:r0.log.length>=250000};
@@ -67,11 +68,11 @@ function drawFrame(t,force){
   for(let i=k;i<pool.length;i++)pool[i].setAttribute('visibility','hidden');
   // units parked at a station (staying while soldiers wait) and units flying to or from their pool
   for(const id in anim.parked){const ne=nodeEls[id],P=anim.parked[id];if(!ne)continue;const i=bs(P.ts,t);const c=i<0?0:Math.min(P.n[i],6);for(let j=0;j<c;j++)diamond(ne.b.x+ne.b.w-10-j*8,ne.b.y+9);}
-  for(const [t0,pi,at,dir] of anim.flights){if(t0>t)break;if(t>=t0+FLY)continue;const rp=(results.model.pools||[])[pi];const pe=rp&&poolEls[rp.id],ne=nodeEls[at];if(!pe||!ne)continue;
-    const a=[pe.b.x+pe.b.w/2,pe.b.y+pe.b.h/2],z=[ne.b.x+ne.b.w/2,ne.b.y+ne.b.h/2];let u=(t-t0)/FLY;u=u*u*(3-2*u);if(dir<0)u=1-u;
+  for(const [t0,pi,at,dir,,du] of anim.flights){if(t0>t)break;if(t>=t0+du)continue;const rp=(results.model.pools||[])[pi];const pe=rp&&poolEls[rp.id],ne=nodeEls[at];if(!pe||!ne)continue;
+    const a=[pe.b.x+pe.b.w/2,pe.b.y+pe.b.h/2],z=[ne.b.x+ne.b.w/2,ne.b.y+ne.b.h/2];let u=(t-t0)/du;u=u*u*(3-2*u);if(dir<0)u=1-u;
     const lift=-28*Math.sin(Math.PI*u);diamond(a[0]+(z[0]-a[0])*u,a[1]+(z[1]-a[1])*u+lift);}
   for(let i=kuG;i<unitPool.length;i++)unitPool[i].setAttribute('visibility','hidden');
-  (results.model.pools||[]).forEach((rp,pi)=>{const pe=poolEls[rp.id],ap=anim.pools[pi];if(!pe||!ap)return;const i=bs(ap.ts,t);const b=i<0?0:ap.busy[i],kb=i<0?0:ap.brk[i];let fly=0;for(const [bt,n] of ap.back){if(bt>t)break;if(t<bt+FLY)fly+=n;}const idle=Math.max(0,pe.c-b-kb-fly);
+  (results.model.pools||[]).forEach((rp,pi)=>{const pe=poolEls[rp.id],ap=anim.pools[pi];if(!pe||!ap)return;const i=bs(ap.ts,t);const b=i<0?0:ap.busy[i],kb=i<0?0:ap.brk[i];let fly=0;for(const [bt,n,du] of ap.back){if(bt>t)break;if(t<bt+du)fly+=n;}const idle=Math.max(0,pe.c-b-kb-fly);
     pe.cells.forEach((r,j)=>{const x=j*pe.c/pe.cells.length;const st=x<idle?'idle':(x<idle+kb?'brk':'out');r.setAttribute('fill',st==='idle'?'#c9a227':(st==='brk'?'#6a4ce2':'#ffffff'));r.setAttribute('stroke',st==='brk'?'#6a4ce2':(st==='idle'?'#8a6a00':'#d9c27a'));r.setAttribute('stroke-dasharray',st==='out'?'2 2':'');});
     pe.cnt.textContent=`${idle} in pool · ${b} out`+(kb?` · ${kb} on break`:'');});
   for(const n of model.nodes){const ne=nodeEls[n.id];if(!ne)continue;

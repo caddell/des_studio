@@ -22,7 +22,7 @@ Sources are in `src/`: `shell.html` (layout and CSS), `runtime.py` (shared SimPy
 
 ```
 python3 tests/test_engine.py              # engine acceptance tests (needs node and simpy)
-node tests/browser_v3.js <puppeteer dir> <pyodide URL>   # headless Chrome UI tests
+node tests/browser_tests.js <puppeteer dir> <pyodide URL>   # headless Chrome UI tests
 ```
 
 ## Versioning

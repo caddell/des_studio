@@ -29,6 +29,9 @@ const M = {
   t12stay: {name: 't12', pools: [{id: 'p', name: 'Graders', count: 2}], nodes: [src('a', exp(0.8), {maxArrivals: 300}), src('b', exp(3), {maxArrivals: 80}),
     stn('A', 4, exp(1), {staff: {pool: 'p', units: 1, until: '@busy'}}), stn('B', 4, exp(1), {staff: {pool: 'p', units: 1, until: ''}}), sink('out')],
     edges: [E('a', 'A'), E('b', 'B'), E('A', 'out'), E('B', 'out')]},
+  // T13: grader walks 1 min each way: soldier waits 1 min for the walk, grader busy 1 + 2 + 1 min
+  t13: {name: 't13', pools: [{id: 'p', name: 'Grader', count: 1, walk: K(1)}], nodes: [src('a', K(10), {maxArrivals: 5, firstAt: 0}),
+    stn('S', 1, K(2), {staff: {pool: 'p', units: 1, until: ''}}), sink('out')], edges: [E('a', 'S'), E('S', 'out')]},
   // T5: starter Custom code vs a U(1,2) delay with the same name and position
   t5delay: {name: 't5', nodes: [src('a', exp(2)), {id: 'x', type: 'delay', name: 'Work', delay: {type: 'uniform', min: 1, max: 2}}, stn('S', 1, exp(1.5)), sink('out')],
     edges: [E('a', 'x'), E('x', 'S'), E('S', 'out')]},

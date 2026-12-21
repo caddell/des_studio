@@ -1,4 +1,4 @@
-// Browser acceptance tests for v3 (headless Chrome). Usage: node browser_v3.js <puppeteer dir> <pyodide base URL>
+// Browser acceptance tests (headless Chrome). Usage: node browser_v3.js <puppeteer dir> <pyodide base URL>
 const puppeteer = require(process.argv[2] ? process.argv[2] + '/node_modules/puppeteer-core' : 'puppeteer-core');
 const fs = require('fs'), path = require('path');
 const BASE = process.argv[3] || 'http://localhost:8765/';
@@ -16,10 +16,10 @@ let ok = true; const check = (l, c, d = '') => { ok = ok && !!c; console.log((c 
   // AFT run
   const t0 = Date.now(); await runAndWait();
   const aft = await p.evaluate(() => ({tis: sysAgg(results.reps).tis.m, pools: poolAgg(results.reps).map(x => [x.name, x.util.m, x.Wq.m]), rec: recAgg(results.reps).map(r => [r.name, r.mean.m]), attr: results.reps[0].entities[0].attr}));
-  check('AFT v3 runs with Graders pool and Scorecard', aft.pools.length === 1 && aft.rec.length === 1 && aft.attr.result, JSON.stringify(aft) + ` ${(Date.now() - t0) / 1000}s`);
+  check('AFT runs with Graders pool and Scorecard', aft.pools.length === 1 && aft.rec.length === 1 && aft.attr.result, JSON.stringify(aft) + ` ${(Date.now() - t0) / 1000}s`);
   // T9: export reproduces browser numbers
   const py = await p.evaluate(() => { const g = CG.gen(model, {date: 'x'}); return g.header + '\n' + document.querySelector('#runtime-src').textContent.trim() + '\n\n\n' + g.modelCode + '\n' + g.main + '\n'; });
-  fs.writeFileSync('/tmp/export_v3.py', py);
+  fs.writeFileSync('/tmp/export_aft.py', py);
   fs.writeFileSync('/tmp/browser_tis.json', JSON.stringify(aft.tis));
   await p.evaluate(() => drawFrame(150, true)); await p.screenshot({path: '/tmp/b1_anim.png'});
   await p.evaluate(() => { inspTab = 'setup'; select(null); }); await p.screenshot({path: '/tmp/b2_model.png'});
@@ -62,7 +62,7 @@ let ok = true; const check = (l, c, d = '') => { ok = ok && !!c; console.log((c 
   // T10: no new buttons in the default view (v2: header + rail + inspector)
   const ctl = await p.evaluate(() => { select(null); const vis = e => e.offsetParent !== null; return {buttons: [...document.querySelectorAll('header button, #rail .tool, #insp button')].filter(vis).length, inputs: [...document.querySelectorAll('#insp input, #insp select')].filter(vis).length}; });
   console.log('T10 controls in default view', JSON.stringify(ctl));
-  fs.writeFileSync('/tmp/controls_v3.json', JSON.stringify(ctl));
+  fs.writeFileSync('/tmp/controls.json', JSON.stringify(ctl));
   // pool tray and results
   await p.evaluate(() => { loadModel(TEMPLATES('aft')); }); await runAndWait();
   await p.evaluate(() => drawFrame(95, true)); await p.screenshot({path: '/tmp/b7_tray.png'});

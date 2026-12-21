@@ -43,6 +43,7 @@ class Sim:
     def __init__(self, nodes, seed, rep, run_length, warmup, log_on, log_cap=250000):
         self.env = simpy.Environment()
         base = int(seed) * 1000003 + int(rep) * 7919
+        self.base = base
         self.R = {k: random.Random(base + 101 * (i + 1)) for i, k in enumerate(nodes)}
         self.R['route'] = random.Random(base + 17)
         self.idx = {k: i for i, k in enumerate(nodes)}
@@ -369,9 +370,11 @@ class Station:
 
 class Pool:
     """A shared resource: `count` identical units (graders, medics) that stations borrow."""
-    def __init__(self, key, name, count):
+    def __init__(self, key, name, count, walk=None):
         self.key, self.name, self.c = key, name, count
         self.idx = sim.npools; sim.npools += 1   # position in the event log
+        self.walk = walk                          # optional: walk(rng) = minutes between the pool and a station
+        self.rng = random.Random(sim.base + 7907 * (self.idx + 1) + 3)
         self.res = simpy.PriorityResource(env, capacity=count)   # priority 0 = break, 1 = soldier
         self.nbusy = self.nbrk = self.nwait = 0
         self.abusy = self.abrk = self.aw = 0.0
@@ -401,12 +404,15 @@ class Pool:
                 st.unit_waiters.append(w)
             env.process(self._fetch(w))
             src, reqs = yield w['ev']
-        self.acc(); self.nwait -= 1
+        d = self.walk(self.rng) if (src == 0 and self.walk) else 0.0
         if src == 0:
             self.nbusy += units                                            # came from the pool
+        sim.log(env.now, 12, s.id, self.idx, units, src, sim.idx.get(s.at, -1), round(d, 4))
+        if d > 0:
+            yield env.timeout(d)                                           # the grader walks over
+        self.acc(); self.nwait -= 1
         if t0 >= sim.W:
             self.waits.append(env.now - t0); self.seizes += 1
-        sim.log(env.now, 12, s.id, self.idx, units, src, sim.idx.get(s.at, -1))
         return reqs
 
     def _fetch(self, w):
@@ -442,8 +448,18 @@ class Pool:
                 st.kept.extend(reqs)
                 sim.log(env.now, 13, s.id, self.idx, len(reqs), 1, node)
                 return
+        d = self.walk(self.rng) if self.walk else 0.0
+        sim.log(env.now, 13, s.id, self.idx, len(reqs), 0, node, round(d, 4))
+        if d > 0:
+            env.process(self._walk_back(reqs, d))                          # busy until back in the pool
+            return
         self.acc(); self.nbusy -= len(reqs)
-        sim.log(env.now, 13, s.id, self.idx, len(reqs), 0, node)
+        for req in reqs:
+            self.res.release(req)
+
+    def _walk_back(self, reqs, d):
+        yield env.timeout(d)
+        self.acc(); self.nbusy -= len(reqs)
         for req in reqs:
             self.res.release(req)
 
