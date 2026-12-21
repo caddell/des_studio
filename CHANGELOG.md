@@ -1,7 +1,7 @@
 # Changelog
 
 ## 3.0.0 (2026-12-21)
-- Shared resources: model-level pools (for example Graders) with optional breaks. A station picks "Staffed by", units needed, and "Keep them until" a downstream block. Results show utilization, wait for a unit and use counts with CIs; the animation legend shows units busy.
+- Shared resources: a Resource block on the canvas (for example Graders) with optional breaks. Idle units sit as gold cells in the pool icon; a unit in use travels with its soldier as a gold diamond and its cell empties until it returns. Dashed links show which stations a pool staffs. A station picks "Staffed by", units needed, and "Keep them until" a downstream block. Results show utilization, wait for a unit and use counts with CIs; the animation legend shows units busy.
 - Custom block: a fifth block type with a Python `step(s)` written by the cadet. Helpers `next_block`, `go`, `leave`, `record`, `s.attr`, per-block `rng`. Live syntax check; runtime errors name the block, line, soldier and time and select the block.
 - Engine runs in a Web Worker. Run becomes Stop while running; a replication over 60 s is stopped; the page never freezes.
 - Copy and paste blocks (Ctrl/Cmd+C, V), including their code, across models.

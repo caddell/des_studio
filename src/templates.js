@@ -34,7 +34,7 @@ function TEMPLATES(k){
       {id:'dnf',type:'sink',name:'Did not finish',x:639,y:664},
       {id:'score',type:'custom',name:'Scorecard',x:90,y:466,code:'def step(s):\n    """Score the test and log time on site."""\n    s.attr["result"] = "NO-GO" if s.nogo else "GO"\n    record("Time on site (min)", env.now - s.arrive)\n    return next_block(s)\n'}
     ],
-    pools:[{id:'graders',name:'Graders',count:6,breaks:{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0}}],
+    pools:[{id:'graders',name:'Graders',count:6,x:828,y:272,breaks:{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0}}],
     edges:[
       E('heats','checkin',{travel:{type:'constant',value:0}}),E('checkin','prep'),E('prep','mdl'),E('mdl','r1'),E('r1','hrp'),E('hrp','r2'),E('r2','sdc'),
       E('sdc','sdc2',{cond:'balk'}),E('sdc','r3',{p:0.985}),E('sdc','dnf',{p:0.015}),E('sdc2','r3'),

@@ -131,10 +131,6 @@ pre.code .ln.hl{background:var(--goldbg);box-shadow:inset 3px 0 0 var(--gold)}
 .cheat code{font:11.5px ui-monospace,Menlo,monospace;background:var(--gray);padding:1px 4px;border-radius:3px}
 .pool{border:1px solid var(--gray2);border-radius:8px;padding:8px 8px 2px;margin-bottom:8px}.pool .trow{margin-bottom:2px}.pool .opt{margin:6px 0}
 .pmeta{font-size:11.5px;color:var(--ink3);margin:2px 2px 0}
-#poolTray{border-top:1px solid var(--line);margin-top:6px;padding-top:6px}
-#poolTray .pt{margin:3px 0 6px}#poolTray .ptn{display:flex;justify-content:space-between;gap:8px}#poolTray .ptn b{color:var(--ink);font-weight:600}
-#poolTray .ptc{display:flex;gap:2px;margin-top:3px}#poolTray .ptc i{width:auto;flex:1;height:7px;border-radius:2px;background:#e7e5df}
-#poolTray .ptc i.b{background:var(--gold)}#poolTray .ptc i.k{background:#6a4ce2}
 .ver{padding:6px 14px 4px;font-size:11px;color:var(--ink3)}
 .k{color:#7a5c00;font-weight:700}.s{color:#2e6b3a}.c{color:#8b8d91;font-style:italic}.n{color:#1f5fbf}.fn{color:#000;font-weight:700}
 /* results */
@@ -238,6 +234,8 @@ p.lead{color:var(--ink2);max-width:880px;margin:0 0 16px}
         <svg width="34" height="24" viewBox="0 0 34 24"><rect x="1.5" y="1.5" width="31" height="21" rx="4" fill="#fff" stroke="#8b8d91" stroke-width="1.5" stroke-dasharray="4 3"/><circle cx="17" cy="12" r="5.5" fill="none" stroke="#55575b" stroke-width="1.5"/><path d="M17 9v3.3l2 1.3" stroke="#55575b" stroke-width="1.4" fill="none"/></svg>Delay</div>
       <div class="tool" draggable="true" data-type="custom" title="Custom: your own Python for what happens here">
         <svg width="34" height="24" viewBox="0 0 34 24"><rect x="1.5" y="1.5" width="31" height="21" rx="4" fill="#fff" stroke="#141414" stroke-width="1.5"/><path d="M1.5 5.5a4 4 0 0 1 4-4h23a4 4 0 0 1 4 4v2h-31z" fill="#141414"/><path d="M12 12l-3 3.5 3 3.5M22 12l3 3.5-3 3.5" stroke="#8a6a00" stroke-width="1.6" fill="none"/></svg>Code</div>
+      <div class="tool" draggable="true" data-type="pool" title="Resource: graders or equipment that several stations share">
+        <svg width="34" height="24" viewBox="0 0 34 24"><rect x="1.5" y="1.5" width="31" height="21" rx="6" fill="#fffaf0" stroke="#c9a227" stroke-width="1.5"/><circle cx="10" cy="9" r="3" fill="#141414"/><path d="M5.5 18a4.5 4.5 0 0 1 9 0z" fill="#141414"/><rect x="18" y="8" width="5" height="5" rx="1.2" fill="#c9a227"/><rect x="25" y="8" width="5" height="5" rx="1.2" fill="#c9a227"/><rect x="18" y="15" width="5" height="5" rx="1.2" fill="#fff" stroke="#c9a227"/></svg>Resource</div>
       <div class="tool" draggable="true" data-type="sink" title="Exit: soldiers leave here">
         <svg width="34" height="24" viewBox="0 0 34 24"><rect x="1" y="1" width="32" height="22" rx="11" fill="#fff" stroke="#141414" stroke-width="1.5"/><path d="M11 12.5l4 4 8-9" stroke="#141414" stroke-width="2" fill="none"/></svg>Exit</div>
     </aside>
@@ -737,6 +735,7 @@ const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
 const SIZE = {source:[150,58], station:[160,80], delay:[140,74], custom:[160,70], sink:[118,54]};
 const VERSION = '3.0.0';
+function poolSize(p){const c=Math.max(1,Math.round(+p.count||1)),per=Math.min(c,10),rows=Math.ceil(Math.min(c,40)/10);return [Math.max(150,per*14+28),58+rows*14];}
 const STARTER_CODE = 'def step(s):\n    """Describe what happens here."""\n    yield env.timeout(rng.uniform(1, 2))   # rng = this block\'s random stream\n    return next_block(s)\n';
 const DIST_PARAMS = {exponential:['mean'], normal:['mean','sd'], triangular:['min','mode','max'], uniform:['min','max'], lognormal:['mean','sd'], constant:['value']};
 let model = null, sel = null, results = null, anim = null, uid = 1;
@@ -810,7 +809,7 @@ function TEMPLATES(k){
       {id:'dnf',type:'sink',name:'Did not finish',x:639,y:664},
       {id:'score',type:'custom',name:'Scorecard',x:90,y:466,code:'def step(s):\n    """Score the test and log time on site."""\n    s.attr["result"] = "NO-GO" if s.nogo else "GO"\n    record("Time on site (min)", env.now - s.arrive)\n    return next_block(s)\n'}
     ],
-    pools:[{id:'graders',name:'Graders',count:6,breaks:{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0}}],
+    pools:[{id:'graders',name:'Graders',count:6,x:828,y:272,breaks:{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0}}],
     edges:[
       E('heats','checkin',{travel:{type:'constant',value:0}}),E('checkin','prep'),E('prep','mdl'),E('mdl','r1'),E('r1','hrp'),E('hrp','r2'),E('r2','sdc'),
       E('sdc','sdc2',{cond:'balk'}),E('sdc','r3',{p:0.985}),E('sdc','dnf',{p:0.015}),E('sdc2','r3'),
@@ -1034,14 +1033,16 @@ const CG = (() => {
     }
     const nSrc = model.nodes.filter(n => n.type === 'source').length;
     const pools = model.pools || [];
-    const poolLines = [];
+    const poolLines = [], poolCode = {};
     if (pools.length) {
       poolLines.push('# ' + '-'.repeat(3) + ' Shared resources ' + '-'.repeat(40), '',
         'def build_pools():', '    """Create every shared resource for one replication."""', '    return {',
         ...pools.map(p => `        ${str(PK[p.id])}: Pool(${str(PK[p.id])}, ${str(p.name)}, count=${Math.max(1, Math.round(+p.count || 1))}),`), '    }');
       for (const p of pools) { const br = p.breaks;
+        poolCode[p.id] = ['# built in build_pools():', `#     ${str(PK[p.id])}: Pool(${str(PK[p.id])}, ${str(p.name)}, count=${Math.max(1, Math.round(+p.count || 1))})`, '', '# a station borrows units like this:', `#     units = yield from pools[${str(PK[p.id])}].seize(s, 1)`, `#     ...`, `#     pools[${str(PK[p.id])}].release(s, units)`];
         if (br && br.enabled) { const every = +br.every || 0, g = Math.max(1, Math.round(+br.servers || 1));
           poolLines.push(...breakLines(br, 'pool.grader_break', `breaks_${PK[p.id]}`, doc(`${p.name} breaks: ${g} at a time for ${br.duration} min, first at ${br.first} min${every > 0 ? ', every ' + every + ' min' : ''}.`), [`    pool = pools[${str(PK[p.id])}]`]));
+          poolCode[p.id].push(...breakLines(br, 'pool.grader_break', `breaks_${PK[p.id]}`, doc(`${p.name} breaks: ${g} at a time for ${br.duration} min, first at ${br.first} min${every > 0 ? ', every ' + every + ' min' : ''}.`), [`    pool = pools[${str(PK[p.id])}]`]));
           startLines.push(`    env.process(breaks_${PK[p.id]}())`); } }
       poolLines.push('', '');
     }
@@ -1076,7 +1077,7 @@ const CG = (() => {
     if (poolLines.length) ML.push(...poolLines);
     ML.push(...setup.split('\n'));
     const modelCode = ML.join('\n');
-    return { blocks, setup, modelCode, header, main, keys: K, poolKeys: PK, lineMap };
+    return { blocks, setup, modelCode, header, main, keys: K, poolKeys: PK, lineMap, poolCode };
   }
   return { gen, sample };
 })();
@@ -1123,8 +1124,11 @@ function edgeLabel(e){
   return parts.join(' · ');}
 
 let nodeEls={};
+let poolEls={};
+function poolById(id){return (model.pools||[]).find(p=>p.id===id);}
+function poolBox(p){const [w,h]=poolSize(p);return {x:p.x-w/2,y:p.y-h/2,w,h};}
 function render(){
-  gEdges.innerHTML='';gNodes.innerHTML='';nodeEls={};
+  gEdges.innerHTML='';gNodes.innerHTML='';nodeEls={};poolEls={};
   $('#emptyHint').style.display=model.nodes.length?'none':'grid';
   for(const e of model.edges){const g=edgeGeom(e);if(!g)continue;const s=sel&&sel.kind==='edge'&&sel.id===e.id;
     const gg=el('g',{},gEdges);
@@ -1166,6 +1170,23 @@ function render(){
     g.addEventListener('mousedown',ev=>startDrag(n,ev));
     nodeEls[n.id]=ne;
   }
+  // shared resources: a pool icon with one cell per unit, dashed links to the stations it staffs
+  for(const p of (model.pools||[])){if(p.x==null)continue;const b=poolBox(p),s=sel&&sel.kind==='pool'&&sel.id===p.id;
+    for(const n of model.nodes){if(n.type!=='station'||!n.staff||n.staff.pool!==p.id||(n.batch&&n.batch.enabled))continue;
+      const nb=boxOf(n),cx=Math.max(nb.x,Math.min(p.x,nb.x+nb.w)),cy=Math.max(nb.y,Math.min(p.y,nb.y+nb.h));
+      const px=Math.max(b.x,Math.min(cx,b.x+b.w)),py=Math.max(b.y,Math.min(cy,b.y+b.h));
+      el('line',{x1:px,y1:py,x2:cx,y2:cy,stroke:'#c9a227','stroke-width':1.5,'stroke-dasharray':'2 4','stroke-linecap':'round'},gEdges);}
+    const g=el('g',{class:'node pool'+(s?' sel':''),transform:`translate(${b.x},${b.y})`},gNodes);
+    if(s)el('rect',{x:-4,y:-4,width:b.w+8,height:b.h+8,rx:14,fill:'none',stroke:'#c9a227','stroke-width':2.5},g);
+    el('rect',{width:b.w,height:b.h,rx:11,fill:'#fffaf0',stroke:'#c9a227','stroke-width':1.6,filter:'url(#shadow)'},g);
+    const ic=el('g',{transform:'translate(12,9)'},g);el('circle',{cx:5,cy:4,r:3.4,fill:'#141414'},ic);el('path',{d:'M0,14 a5,5 0 0 1 10,0 z',fill:'#141414'},ic);
+    const t=el('text',{x:28,y:20,fill:'#141414','font-weight':700,'font-size':12.5},g);t.textContent=p.name;
+    const cnt=el('text',{x:b.w/2,y:b.h-8,'text-anchor':'middle',fill:'#8a6a00','font-size':10.5,'font-weight':700},g);
+    const c=Math.max(1,Math.round(+p.count||1)),shown=Math.min(c,40),cells=[],x0=(b.w-Math.min(c,10)*14+4)/2;
+    for(let i=0;i<shown;i++){const r=el('rect',{x:x0+(i%10)*14,y:31+Math.floor(i/10)*14,width:10,height:10,rx:2.5,transform:'',fill:'#c9a227',stroke:'#8a6a00','stroke-width':1},g);cells.push(r);}
+    cnt.textContent=c>40?c+' units':(c+' idle');
+    g.addEventListener('mousedown',ev=>{ev.stopPropagation();if(!(sel&&sel.kind==='pool'&&sel.id===p.id))select({kind:'pool',id:p.id});const q=svgPt(ev);drag={n:p,dx:q.x-p.x,dy:q.y-p.y,moved:false};});
+    poolEls[p.id]={g,b,cells,cnt,c};}
   if(anim)drawFrame(anim.t,true);
 }
 let drag=null;
@@ -1191,7 +1212,7 @@ function zoomAt(px,py,f){const nw=Math.min(8000,Math.max(300,view.w*f));f=nw/vie
 $('#zIn').onclick=()=>zoomAt(view.x+view.w/2,view.y+view.h/2,0.8);$('#zOut').onclick=()=>zoomAt(view.x+view.w/2,view.y+view.h/2,1.25);$('#zFit').onclick=()=>fitView();
 function fitView(){const st=$('#stage');const W=st.clientWidth||1100,H=st.clientHeight||700;
   if(!model||!model.nodes.length){view.x=0;view.y=0;view.w=1200;view.h=1200*H/W;applyView();return;}
-  let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;for(const n of model.nodes){const b=boxOf(n);x0=Math.min(x0,b.x);y0=Math.min(y0,b.y);x1=Math.max(x1,b.x+b.w);y1=Math.max(y1,b.y+b.h);}
+  let x0=1e9,y0=1e9,x1=-1e9,y1=-1e9;for(const n of [...model.nodes,...(model.pools||[]).filter(p=>p.x!=null).map(p=>({...p,_pool:1}))]){const b=n._pool?poolBox(n):boxOf(n);x0=Math.min(x0,b.x);y0=Math.min(y0,b.y);x1=Math.max(x1,b.x+b.w);y1=Math.max(y1,b.y+b.h);}
   x0-=60;x1+=60;y0-=70;y1+=90;let w=x1-x0,hh=y1-y0;if(w<800){x0-=(800-w)/2;w=800;}
   const ar=W/H;if(w/hh<ar){const nw=hh*ar;x0-=(nw-w)/2;w=nw;}else{const nh=w/ar;y0-=(nh-hh)/2;hh=nh;}
   Object.assign(view,{x:x0,y:y0,w,h:hh});applyView();}
@@ -1200,12 +1221,15 @@ window.addEventListener('keydown',ev=>{const typing=/INPUT|SELECT|TEXTAREA/.test
   if(ev.key===' '&&!typing&&document.activeElement.tagName!=='BUTTON'&&$('#model').classList.contains('on')&&anim){togglePlay();ev.preventDefault();}
   if(ev.key==='Escape'&&sel&&!typing)select(null);});
 function deleteSel(){if(!sel)return;
-  if(sel.kind==='node'){model.edges=model.edges.filter(e=>e.from!==sel.id&&e.to!==sel.id);model.nodes=model.nodes.filter(n=>n.id!==sel.id);}
+  if(sel.kind==='pool'){const id=sel.id;model.pools=(model.pools||[]).filter(p=>p.id!==id);model.nodes.forEach(n=>{if(n.staff&&n.staff.pool===id)n.staff={pool:'',units:1,until:''};});}
+  else if(sel.kind==='node'){model.edges=model.edges.filter(e=>e.from!==sel.id&&e.to!==sel.id);model.nodes=model.nodes.filter(n=>n.id!==sel.id);}
   else model.edges=model.edges.filter(e=>e.id!==sel.id);sel=null;changed();render();renderInspector();}
 document.querySelectorAll('.tool').forEach(p=>{p.addEventListener('dragstart',ev=>ev.dataTransfer.setData('text/plain',p.dataset.type));
-  p.addEventListener('click',()=>{const n=newNode(p.dataset.type,Math.round((view.x+view.w/2)/10)*10,Math.round((view.y+view.h/2)/10)*10);changed();select({kind:'node',id:n.id});});});
+  p.addEventListener('click',()=>addAt(p.dataset.type,Math.round((view.x+view.w/2)/10)*10,Math.round((view.y+view.h/2)/10)*10));});
+function addAt(type,x,y){if(type==='pool'){model.pools=model.pools||[];const k=model.pools.length+1;const p={id:nid('p'),name:k===1?'Graders':'Resource '+k,count:4,x,y,breaks:{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0}};model.pools.push(p);changed();select({kind:'pool',id:p.id});return;}
+  const n=newNode(type,x,y);changed();select({kind:'node',id:n.id});}
 $('#stage').addEventListener('dragover',ev=>ev.preventDefault());
-$('#stage').addEventListener('drop',ev=>{ev.preventDefault();const t=ev.dataTransfer.getData('text/plain');if(!SIZE[t])return;const p=svgPt(ev);const n=newNode(t,Math.round(p.x/10)*10,Math.round(p.y/10)*10);changed();select({kind:'node',id:n.id});});
+$('#stage').addEventListener('drop',ev=>{ev.preventDefault();const t=ev.dataTransfer.getData('text/plain');if(!SIZE[t]&&t!=='pool')return;const p=svgPt(ev);addAt(t,Math.round(p.x/10)*10,Math.round(p.y/10)*10);});
 function select(s){sel=s;render();renderInspector();}
 function changed(){if(results)results.stale=true;runError=null;saveLocal();}
 // copy / paste blocks (with their code) inside a model, across models and between computers
@@ -1255,6 +1279,7 @@ function renderInspector(){
   let obj=null,kind='',chip='';
   if(!sel){obj=model;chip='model';}
   else if(sel.kind==='node'){obj=node(sel.id);if(!obj){sel=null;return renderInspector();}chip={source:'arrivals',station:'station',delay:'delay',custom:'python',sink:'exit'}[obj.type];}
+  else if(sel.kind==='pool'){obj=poolById(sel.id);if(!obj){sel=null;return renderInspector();}chip='resource';}
   else{obj=model.edges.find(e=>e.id===sel.id);if(!obj){sel=null;return renderInspector();}chip='route';}
   if(sel&&sel.kind==='edge'){title.appendChild(h('div',{style:'flex:1;font-size:16px;font-weight:700'},esc(node(obj.from)?.name||'?')+' &rarr; '+esc(node(obj.to)?.name||'?')));}
   else{const ni=h('input',{type:'text'});ni.value=obj.name||'';ni.oninput=()=>{obj.name=ni.value;onEdit();};title.appendChild(ni);}
@@ -1264,6 +1289,7 @@ function renderInspector(){
   if(inspTab==='code'){drawCode(body);return;}
   if(!sel)return modelSetup(body);
   if(sel.kind==='edge')return edgeSetup(body,obj);
+  if(sel.kind==='pool')return poolSetup(body,obj);
   nodeSetup(body,obj);
 }
 
@@ -1275,25 +1301,21 @@ function modelSetup(B){
   const S=model.settings;const sIn=(k,o)=>{const i=numIn(S,k,o);i.oninput=()=>{S[k]=i.value===''?0:+i.value;saveLocal();};return i;};
   F(g,'Replications',sIn('reps',{min:1,int:true}));F(g,'Random seed',sIn('seed',{int:true}));F(g,'Run length (min)',sIn('runLength',{min:1}));F(g,'Warm-up (min)',sIn('warmup',{min:0}));
   const c=h('input',{type:'text',placeholder:'06:30'});c.value=S.clockStart||'';c.oninput=()=>{S.clockStart=c.value;saveLocal();if(anim)drawFrame(anim.t,true);};F(g,'Clock starts at',c);
-  poolsSetup(B);
   B.appendChild(h('div',{class:'note',style:'margin-top:12px'},'Times are in minutes. Click any block or arrow to edit it, or open SimPy code to read the model as Python.'));
 }
 
-function poolsSetup(B){
-  model.pools=model.pools||[];
-  const g=h('div',{class:'grp'});B.appendChild(g);g.appendChild(h('div',{class:'gl'},'Shared resources'));
-  if(!model.pools.length)g.appendChild(h('div',{class:'note',style:'margin:0 0 8px'},'People or equipment that several stations share, such as graders or medics. A station uses one by picking it under "Staffed by".'));
-  model.pools.forEach((p,i)=>{p.breaks=p.breaks||{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0};
-    const box=h('div',{class:'pool'});const r=h('div',{class:'trow'});const nm=h('input',{type:'text'});nm.value=p.name;nm.oninput=()=>{p.name=nm.value;onEdit();};
-    const ct=numIn(p,'count',{min:1,int:true,blank:1});ct.className='w';ct.title='how many';const x=h('button',{class:'btn sm',title:'Remove'},'&times;');
-    x.onclick=()=>{model.pools.splice(i,1);model.nodes.forEach(n=>{if(n.staff&&n.staff.pool===p.id)n.staff={pool:'',units:1,until:''};});onEdit();renderInspector();};
-    r.append(nm,ct,x);box.appendChild(r);
-    const users=model.nodes.filter(n=>n.type==='station'&&n.staff&&n.staff.pool===p.id).map(n=>n.name);
-    box.appendChild(h('div',{class:'pmeta'},users.length?'Used by '+esc(users.join(', ')):'Not used yet'));
-    const br=p.breaks;option(box,'Breaks',br.enabled,br.enabled?`${br.duration} min every ${br.every||'-'}`:'',b=>{F(b,'First break at',numIn(br,'first',{min:0}));F(b,'Repeat every',numIn(br,'every',{min:0,ph:'once'}));F(b,'Break length',numIn(br,'duration',{min:0}));F(b,'How many at a time',numIn(br,'servers',{min:1,int:true,blank:1}));F(b,'Stagger (min)',numIn(br,'stagger',{min:0}));
-      b.appendChild(h('div',{class:'note'},'A unit finishes its current soldier, then goes on break.'));},v=>{br.enabled=v;});
-    g.appendChild(box);});
-  const add=h('button',{class:'lnk'},'+ Add a resource');add.onclick=()=>{const n=model.pools.length+1;model.pools.push({id:nid('p'),name:n===1?'Graders':'Resource '+n,count:4,breaks:{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0}});onEdit();renderInspector();};g.appendChild(add);
+function poolSetup(B,p){
+  p.breaks=p.breaks||{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0};
+  const g=h('div',{class:'grp',style:'border:0;padding-top:4px'});B.appendChild(g);
+  F(g,'How many',numIn(p,'count',{min:1,int:true,blank:1}));
+  const users=model.nodes.filter(n=>n.type==='station'&&n.staff&&n.staff.pool===p.id);
+  const u=h('div',{class:'grp'});B.appendChild(u);u.appendChild(h('div',{class:'gl'},'Staffs these stations'));
+  if(!users.length)u.appendChild(h('div',{class:'note',style:'margin:0'},'None yet. Select a station and choose this resource under "Staffed by".'));
+  users.forEach(n=>{const r=h('div',{class:'o'});const sp=h('span',{},esc(n.name)+(+n.staff.units>1?` <em class="chip">${n.staff.units} each</em>`:''));sp.onclick=()=>select({kind:'node',id:n.id});r.appendChild(sp);u.appendChild(r);});
+  const o=h('div',{class:'grp'});B.appendChild(o);o.appendChild(h('div',{class:'gl'},'Options'));
+  const br=p.breaks;option(o,'Breaks',br.enabled,br.enabled?`${br.duration} min every ${br.every||'-'}`:'',b=>{F(b,'First break at',numIn(br,'first',{min:0}));F(b,'Repeat every',numIn(br,'every',{min:0,ph:'once'}));F(b,'Break length',numIn(br,'duration',{min:0}));F(b,'How many at a time',numIn(br,'servers',{min:1,int:true,blank:1}));F(b,'Stagger (min)',numIn(br,'stagger',{min:0}));
+    b.appendChild(h('div',{class:'note'},'A unit finishes its current soldier, then goes on break.'));},v=>{br.enabled=v;});
+  B.appendChild(h('div',{class:'note',style:'margin-top:10px'},'Gold cells are idle units waiting in the pool. When a station borrows one, it travels with the soldier and the cell empties until it comes back.'));
 }
 
 // stations downstream of n (for "Hold until")
@@ -1405,6 +1427,7 @@ function drawCode(target){
   const g=CG.gen(model);let src='',mark=null,note='';
   if(sel&&sel.kind==='node'){src=g.blocks[sel.id]||'';note='This is the code that runs for this block. It updates as you edit.';}
   else if(sel&&sel.kind==='edge'){const e=model.edges.find(x=>x.id===sel.id);src=g.blocks[e.from]||'';const to=JSON.stringify(g.keys[e.to]);mark=l=>l.includes(to)&&/return|walk/.test(l);note='Routing lives in the block the arrow leaves. Highlighted lines are this arrow.';}
+  else if(sel&&sel.kind==='pool'){src=(g.poolCode[sel.id]||[]).join('\n');note='A shared resource is a SimPy Resource that any station can borrow from.';}
   else if(showRuntime){src=$('#runtime-src').textContent.trim();note='Runtime library shared by every model: statistics, event log, batch rule.';}
   else{src=g.modelCode;note='The whole model. Export adds the runtime library and a main block.';}
   const bar=h('div',{class:'codebar'});bar.appendChild(h('div',{class:'note'},note));
@@ -1531,11 +1554,12 @@ function clockStr(t){const m=/^(\d{1,2}):(\d{2})$/.exec((model.settings||{}).clo
 function loadModel(m){stopPlay();model=m;sel=null;results=null;anim=null;
   model.settings=Object.assign({reps:10,seed:12345,runLength:480,warmup:0,clockStart:'08:00'},model.settings||{});
   model.pools=(model.pools||[]).map(p=>Object.assign({count:1,breaks:{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0}},p));
+  model.pools.forEach((p,i)=>{if(p.x==null){const xs=model.nodes.map(n=>n.x),ys=model.nodes.map(n=>n.y);p.x=(xs.length?Math.min(...xs):200)+i*180;p.y=(ys.length?Math.min(...ys):200)-110;}});
   for(const n of model.nodes){if(n.type==='custom')n.code=n.code??STARTER_CODE;
     if(n.type==='station'){n.staff=n.staff||{pool:'',units:1,until:''};n.breaks=n.breaks||{enabled:false,first:60,every:120,duration:10,servers:1,stagger:0};n.batch=n.batch||{enabled:false,min:10,max:20,timeout:10,mode:'individual'};n.queueCap=n.queueCap??'';n.pFail=n.pFail||0;n.maxAttempts=n.maxAttempts||1;}
     if(n.type==='source')n.types=n.types&&n.types.length?n.types:[{name:'Standard',p:1}];}
   for(const e of model.edges){e.cond=e.cond||'any';e.p=e.p??1;e.travel=e.travel||{type:'constant',value:0};}
-  gEnt.innerHTML='';pool.length=0;$('#playbar').classList.remove('on');$('#legend').classList.remove('on');
+  gEnt.innerHTML='';pool.length=0;if(gUnits)gUnits.innerHTML='';unitPool.length=0;$('#playbar').classList.remove('on');$('#legend').classList.remove('on');
   render();fitView();renderInspector();renderResults();saveLocal();}
 function download(name,text,type='text/csv'){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;document.body.appendChild(a);a.click();setTimeout(()=>{URL.revokeObjectURL(a.href);a.remove();},500);}
 function popMenu(menu,anchor){const r=anchor.getBoundingClientRect();menu.style.top=(r.bottom+6)+'px';menu.style.left=Math.min(r.left,innerWidth-menu.offsetWidth-240)+'px';menu.classList.toggle('on');}
@@ -1558,6 +1582,7 @@ function buildAnim(){
   const ensure=eid=>{let e=ents.get(eid);if(!e){e={eid,ts:[],st:[],flags:0,flagT:[],t0:Infinity,t1:Infinity};ents.set(eid,e);}return e;};
   for(const row of r0.log){const [t,code,eid,ni]=row;const nodeId=ids[ni];
     if(code===10||code===11){const k=nodeId+'#b'+row[4];(brk[k]=brk[k]||[]);if(code===10)brk[k].push([t,Infinity,row[5],row[6]]);else{const a=brk[k];if(a.length)a[a.length-1][1]=t;}continue;}
+    if(code===12||code===13){const e=ensure(eid);(e.hold=e.hold||[]).push([t,code===12?row[4]:-row[4]]);}
     if(code>=12&&code<=15){(pev[ni]=pev[ni]||[]).push([t,code===12?row[4]:code===13?-row[4]:0,code===14?1:code===15?-1:0]);continue;}
     if(code===8||code===9){const k=nodeId+'#'+row[4];(brk[k]=brk[k]||[]);if(code===8)brk[k].push([t,Infinity]);else{const a=brk[k];if(a.length)a[a.length-1][1]=t;}continue;}
     const e=ensure(eid);let s=null;
@@ -1581,13 +1606,15 @@ function buildLegend(){const L=$('#legend');if(!anim){L.classList.remove('on');r
   else{const H=Math.max(0,...anim.list.map(e=>e.heat||0));items=Array.from({length:Math.min(H,8)},(_,i)=>['Heat '+(i+1),`background:${SERIES[i]}`]);if(H>8)items.push(['Colors repeat after 8','background:transparent']);}
   items.push(['Retested','border:2px solid #f47230;background:#fff'],['NO-GO recorded','border:2px solid #ec4647;background:#fff'],['Grader on break','background:#6a4ce2;border-radius:2px']);
   L.innerHTML=`<div style="display:flex;align-items:center;gap:6px;margin-bottom:5px;font-weight:600;color:var(--ink)">Color by <select class="mini" id="colorBy"><option value="type"${colorBy==='type'?' selected':''}>soldier type</option><option value="heat"${colorBy==='heat'?' selected':''}>heat</option></select></div>`+
-    items.map(([n,st])=>`<div class="li"><i style="${st}"></i>${esc(n)}</div>`).join('')+(anim.pools.length?'<div id="poolTray"></div>':'');
+    items.map(([n,st])=>`<div class="li"><i style="${st}"></i>${esc(n)}</div>`).join('')+(anim.pools.length?`<div class="li"><i style="background:#c9a227;border:1px solid #141414;border-radius:2px;transform:rotate(45deg) scale(.75)"></i>${esc(anim.pools.map(p=>p.name).join(', '))} in use</div>`:'');
   L.classList.add('on');$('#colorBy').onchange=ev=>{colorBy=ev.target.value;buildLegend();drawFrame(anim.t,true);};}
+const unitPool=[];let gUnits=null;function getUnit(i){if(!gUnits)gUnits=el('g',{},svg);let u=unitPool[i];if(!u){u=el('rect',{x:-3.2,y:-3.2,width:6.4,height:6.4,rx:1.2,fill:'#c9a227',stroke:'#141414','stroke-width':1.1},gUnits);unitPool[i]=u;}return u;}
 function getCircle(i){let c=pool[i];if(!c){c=el('circle',{r:5,'stroke-width':2},gEnt);pool[i]=c;}return c;}
 function drawFrame(t,force){
-  if(!anim)return;anim.t=t;let k=0;const qs={},ds={},busy={},srcs={},bsv={};const edgesById={};model.edges.forEach(e=>edgesById[e.id]=e);
+  if(!anim)return;anim.t=t;let k=0,ku=0;const qs={},ds={},busy={},srcs={},bsv={};const edgesById={};model.edges.forEach(e=>edgesById[e.id]=e);
   const place=(e,x,y,r=5)=>{const c=getCircle(k++);c.setAttribute('r',r);c.setAttribute('cx',x.toFixed(1));c.setAttribute('cy',y.toFixed(1));c.setAttribute('fill',entColor(e));
-    let fl=0;for(const [ft,f] of e.flagT){if(ft<=t)fl=Math.max(fl,f);}c.setAttribute('stroke',fl===2?'#ec4647':(fl===1?'#f47230':'#ffffff'));c.setAttribute('visibility','visible');};
+    let fl=0;for(const [ft,f] of e.flagT){if(ft<=t)fl=Math.max(fl,f);}c.setAttribute('stroke',fl===2?'#ec4647':(fl===1?'#f47230':'#ffffff'));c.setAttribute('visibility','visible');
+    if(e.hold){let hd=0;for(const [ht,d] of e.hold){if(ht<=t)hd+=d;else break;}for(let j=0;j<Math.min(hd,3);j++){const u=getUnit(ku++);u.setAttribute('transform',`translate(${(x+(j-(Math.min(hd,3)-1)/2)*6).toFixed(1)},${(y-r-4.5).toFixed(1)}) rotate(45)`);u.setAttribute('visibility','visible');}}};
   for(const e of anim.list){if(e.t0>t)break;if(e.t1<=t)continue;const i=bs(e.ts,t);if(i<0)continue;const s=e.st[i];
     if(s.k==='q'){(qs[s.n]=qs[s.n]||[]).push([s.tq,e]);}
     else if(s.k==='dly'){(ds[s.n]=ds[s.n]||[]).push([s.tq,e]);}
@@ -1606,6 +1633,10 @@ function drawFrame(t,force){
     arr.slice(0,cols*2).forEach(([_,e],j)=>{const r=Math.floor(j/cols),c=j%cols;place(e,ne.b.x+13+c*10,ne.b.y+ne.b.h-12-r*10);});}
   for(const nId in srcs){const ne=nodeEls[nId];if(!ne)continue;srcs[nId].slice(0,30).forEach((e,j)=>place(e,ne.b.x+ne.b.w-10-(j%10)*9,ne.b.y+ne.b.h+6+Math.floor(j/10)*9));}
   for(let i=k;i<pool.length;i++)pool[i].setAttribute('visibility','hidden');
+  for(let i=ku;i<unitPool.length;i++)unitPool[i].setAttribute('visibility','hidden');
+  (results.model.pools||[]).forEach((rp,pi)=>{const pe=poolEls[rp.id],ap=anim.pools[pi];if(!pe||!ap)return;const i=bs(ap.ts,t);const b=i<0?0:ap.busy[i],kb=i<0?0:ap.brk[i];const idle=Math.max(0,pe.c-b-kb);
+    pe.cells.forEach((r,j)=>{const x=j*pe.c/pe.cells.length;const st=x<idle?'idle':(x<idle+kb?'brk':'out');r.setAttribute('fill',st==='idle'?'#c9a227':(st==='brk'?'#6a4ce2':'#ffffff'));r.setAttribute('stroke',st==='brk'?'#6a4ce2':(st==='idle'?'#8a6a00':'#d9c27a'));r.setAttribute('stroke-dasharray',st==='out'?'2 2':'');});
+    pe.cnt.textContent=`${idle} idle · ${b} in use`+(kb?` · ${kb} on break`:'');});
   for(const n of model.nodes){const ne=nodeEls[n.id];if(!ne)continue;
     if(n.type==='station'){const q=(qs[n.id]||[]).length;ne.qtext.textContent=q?('Queue '+q+(q>42?' (showing 42)':'')):'';
       if(ne.batch){const B=n.batch;const old=q?Math.min(...qs[n.id].map(x=>x[0])):null;const run=(bsv[n.id]||[]).length;
@@ -1617,8 +1648,6 @@ function drawFrame(t,force){
 }
     if((n.type==='delay'||n.type==='custom')&&ne.count){const d=(ds[n.id]||[]).length;ne.count.textContent=d?d+(n.type==='delay'?' resting':' inside'):'';}
     if(n.type==='sink'&&ne.count){const a=anim.sinkT[n.id]||[];const c=bs(a,t)+1;ne.count.textContent=c+' out';}}
-  const PT=$('#poolTray');if(PT){PT.innerHTML=anim.pools.map(p=>{const i=bs(p.ts,t);const b=i<0?0:p.busy[i],k=i<0?0:p.brk[i];const cells=Math.min(p.c,24);
-    return `<div class="pt"><div class="ptn"><b>${esc(p.name)}</b><span>${b} of ${p.c} busy${k?` · ${k} on break`:''}</span></div><div class="ptc">${Array.from({length:cells},(_,j)=>{const x=j*p.c/cells;return `<i class="${x<b?'b':(x<b+k?'k':'')}"></i>`;}).join('')}</div></div>`;}).join('');}
   const S=$('#scrub');if(force||!S._drag)S.value=Math.round(t/anim.tEnd*1000);
   $('#clock').innerHTML=`<b>${clockStr(t)||fmt(t,0)}</b>${fmt(t,0)} / ${fmt(anim.tEnd,0)} min${anim.truncated?' (log truncated)':''}`;}
 function loop(ts){if(!playing)return;const dt=Math.min(0.1,(ts-lastTs)/1000);lastTs=ts;let t=anim.t+dt*(+$('#pbSpeed').value);if(t>=anim.tEnd){t=anim.tEnd;drawFrame(t);stopPlay();return;}drawFrame(t);requestAnimationFrame(loop);}

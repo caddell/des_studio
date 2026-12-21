@@ -211,14 +211,16 @@ const CG = (() => {
     }
     const nSrc = model.nodes.filter(n => n.type === 'source').length;
     const pools = model.pools || [];
-    const poolLines = [];
+    const poolLines = [], poolCode = {};
     if (pools.length) {
       poolLines.push('# ' + '-'.repeat(3) + ' Shared resources ' + '-'.repeat(40), '',
         'def build_pools():', '    """Create every shared resource for one replication."""', '    return {',
         ...pools.map(p => `        ${str(PK[p.id])}: Pool(${str(PK[p.id])}, ${str(p.name)}, count=${Math.max(1, Math.round(+p.count || 1))}),`), '    }');
       for (const p of pools) { const br = p.breaks;
+        poolCode[p.id] = ['# built in build_pools():', `#     ${str(PK[p.id])}: Pool(${str(PK[p.id])}, ${str(p.name)}, count=${Math.max(1, Math.round(+p.count || 1))})`, '', '# a station borrows units like this:', `#     units = yield from pools[${str(PK[p.id])}].seize(s, 1)`, `#     ...`, `#     pools[${str(PK[p.id])}].release(s, units)`];
         if (br && br.enabled) { const every = +br.every || 0, g = Math.max(1, Math.round(+br.servers || 1));
           poolLines.push(...breakLines(br, 'pool.grader_break', `breaks_${PK[p.id]}`, doc(`${p.name} breaks: ${g} at a time for ${br.duration} min, first at ${br.first} min${every > 0 ? ', every ' + every + ' min' : ''}.`), [`    pool = pools[${str(PK[p.id])}]`]));
+          poolCode[p.id].push(...breakLines(br, 'pool.grader_break', `breaks_${PK[p.id]}`, doc(`${p.name} breaks: ${g} at a time for ${br.duration} min, first at ${br.first} min${every > 0 ? ', every ' + every + ' min' : ''}.`), [`    pool = pools[${str(PK[p.id])}]`]));
           startLines.push(`    env.process(breaks_${PK[p.id]}())`); } }
       poolLines.push('', '');
     }
@@ -253,7 +255,7 @@ const CG = (() => {
     if (poolLines.length) ML.push(...poolLines);
     ML.push(...setup.split('\n'));
     const modelCode = ML.join('\n');
-    return { blocks, setup, modelCode, header, main, keys: K, poolKeys: PK, lineMap };
+    return { blocks, setup, modelCode, header, main, keys: K, poolKeys: PK, lineMap, poolCode };
   }
   return { gen, sample };
 })();

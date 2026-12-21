@@ -33,6 +33,7 @@ function renderInspector(){
   let obj=null,kind='',chip='';
   if(!sel){obj=model;chip='model';}
   else if(sel.kind==='node'){obj=node(sel.id);if(!obj){sel=null;return renderInspector();}chip={source:'arrivals',station:'station',delay:'delay',custom:'python',sink:'exit'}[obj.type];}
+  else if(sel.kind==='pool'){obj=poolById(sel.id);if(!obj){sel=null;return renderInspector();}chip='resource';}
   else{obj=model.edges.find(e=>e.id===sel.id);if(!obj){sel=null;return renderInspector();}chip='route';}
   if(sel&&sel.kind==='edge'){title.appendChild(h('div',{style:'flex:1;font-size:16px;font-weight:700'},esc(node(obj.from)?.name||'?')+' &rarr; '+esc(node(obj.to)?.name||'?')));}
   else{const ni=h('input',{type:'text'});ni.value=obj.name||'';ni.oninput=()=>{obj.name=ni.value;onEdit();};title.appendChild(ni);}
@@ -42,6 +43,7 @@ function renderInspector(){
   if(inspTab==='code'){drawCode(body);return;}
   if(!sel)return modelSetup(body);
   if(sel.kind==='edge')return edgeSetup(body,obj);
+  if(sel.kind==='pool')return poolSetup(body,obj);
   nodeSetup(body,obj);
 }
 
@@ -53,25 +55,21 @@ function modelSetup(B){
   const S=model.settings;const sIn=(k,o)=>{const i=numIn(S,k,o);i.oninput=()=>{S[k]=i.value===''?0:+i.value;saveLocal();};return i;};
   F(g,'Replications',sIn('reps',{min:1,int:true}));F(g,'Random seed',sIn('seed',{int:true}));F(g,'Run length (min)',sIn('runLength',{min:1}));F(g,'Warm-up (min)',sIn('warmup',{min:0}));
   const c=h('input',{type:'text',placeholder:'06:30'});c.value=S.clockStart||'';c.oninput=()=>{S.clockStart=c.value;saveLocal();if(anim)drawFrame(anim.t,true);};F(g,'Clock starts at',c);
-  poolsSetup(B);
   B.appendChild(h('div',{class:'note',style:'margin-top:12px'},'Times are in minutes. Click any block or arrow to edit it, or open SimPy code to read the model as Python.'));
 }
 
-function poolsSetup(B){
-  model.pools=model.pools||[];
-  const g=h('div',{class:'grp'});B.appendChild(g);g.appendChild(h('div',{class:'gl'},'Shared resources'));
-  if(!model.pools.length)g.appendChild(h('div',{class:'note',style:'margin:0 0 8px'},'People or equipment that several stations share, such as graders or medics. A station uses one by picking it under "Staffed by".'));
-  model.pools.forEach((p,i)=>{p.breaks=p.breaks||{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0};
-    const box=h('div',{class:'pool'});const r=h('div',{class:'trow'});const nm=h('input',{type:'text'});nm.value=p.name;nm.oninput=()=>{p.name=nm.value;onEdit();};
-    const ct=numIn(p,'count',{min:1,int:true,blank:1});ct.className='w';ct.title='how many';const x=h('button',{class:'btn sm',title:'Remove'},'&times;');
-    x.onclick=()=>{model.pools.splice(i,1);model.nodes.forEach(n=>{if(n.staff&&n.staff.pool===p.id)n.staff={pool:'',units:1,until:''};});onEdit();renderInspector();};
-    r.append(nm,ct,x);box.appendChild(r);
-    const users=model.nodes.filter(n=>n.type==='station'&&n.staff&&n.staff.pool===p.id).map(n=>n.name);
-    box.appendChild(h('div',{class:'pmeta'},users.length?'Used by '+esc(users.join(', ')):'Not used yet'));
-    const br=p.breaks;option(box,'Breaks',br.enabled,br.enabled?`${br.duration} min every ${br.every||'-'}`:'',b=>{F(b,'First break at',numIn(br,'first',{min:0}));F(b,'Repeat every',numIn(br,'every',{min:0,ph:'once'}));F(b,'Break length',numIn(br,'duration',{min:0}));F(b,'How many at a time',numIn(br,'servers',{min:1,int:true,blank:1}));F(b,'Stagger (min)',numIn(br,'stagger',{min:0}));
-      b.appendChild(h('div',{class:'note'},'A unit finishes its current soldier, then goes on break.'));},v=>{br.enabled=v;});
-    g.appendChild(box);});
-  const add=h('button',{class:'lnk'},'+ Add a resource');add.onclick=()=>{const n=model.pools.length+1;model.pools.push({id:nid('p'),name:n===1?'Graders':'Resource '+n,count:4,breaks:{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0}});onEdit();renderInspector();};g.appendChild(add);
+function poolSetup(B,p){
+  p.breaks=p.breaks||{enabled:false,first:120,every:120,duration:15,servers:1,stagger:0};
+  const g=h('div',{class:'grp',style:'border:0;padding-top:4px'});B.appendChild(g);
+  F(g,'How many',numIn(p,'count',{min:1,int:true,blank:1}));
+  const users=model.nodes.filter(n=>n.type==='station'&&n.staff&&n.staff.pool===p.id);
+  const u=h('div',{class:'grp'});B.appendChild(u);u.appendChild(h('div',{class:'gl'},'Staffs these stations'));
+  if(!users.length)u.appendChild(h('div',{class:'note',style:'margin:0'},'None yet. Select a station and choose this resource under "Staffed by".'));
+  users.forEach(n=>{const r=h('div',{class:'o'});const sp=h('span',{},esc(n.name)+(+n.staff.units>1?` <em class="chip">${n.staff.units} each</em>`:''));sp.onclick=()=>select({kind:'node',id:n.id});r.appendChild(sp);u.appendChild(r);});
+  const o=h('div',{class:'grp'});B.appendChild(o);o.appendChild(h('div',{class:'gl'},'Options'));
+  const br=p.breaks;option(o,'Breaks',br.enabled,br.enabled?`${br.duration} min every ${br.every||'-'}`:'',b=>{F(b,'First break at',numIn(br,'first',{min:0}));F(b,'Repeat every',numIn(br,'every',{min:0,ph:'once'}));F(b,'Break length',numIn(br,'duration',{min:0}));F(b,'How many at a time',numIn(br,'servers',{min:1,int:true,blank:1}));F(b,'Stagger (min)',numIn(br,'stagger',{min:0}));
+    b.appendChild(h('div',{class:'note'},'A unit finishes its current soldier, then goes on break.'));},v=>{br.enabled=v;});
+  B.appendChild(h('div',{class:'note',style:'margin-top:10px'},'Gold cells are idle units waiting in the pool. When a station borrows one, it travels with the soldier and the cell empties until it comes back.'));
 }
 
 // stations downstream of n (for "Hold until")
@@ -183,6 +181,7 @@ function drawCode(target){
   const g=CG.gen(model);let src='',mark=null,note='';
   if(sel&&sel.kind==='node'){src=g.blocks[sel.id]||'';note='This is the code that runs for this block. It updates as you edit.';}
   else if(sel&&sel.kind==='edge'){const e=model.edges.find(x=>x.id===sel.id);src=g.blocks[e.from]||'';const to=JSON.stringify(g.keys[e.to]);mark=l=>l.includes(to)&&/return|walk/.test(l);note='Routing lives in the block the arrow leaves. Highlighted lines are this arrow.';}
+  else if(sel&&sel.kind==='pool'){src=(g.poolCode[sel.id]||[]).join('\n');note='A shared resource is a SimPy Resource that any station can borrow from.';}
   else if(showRuntime){src=$('#runtime-src').textContent.trim();note='Runtime library shared by every model: statistics, event log, batch rule.';}
   else{src=g.modelCode;note='The whole model. Export adds the runtime library and a main block.';}
   const bar=h('div',{class:'codebar'});bar.appendChild(h('div',{class:'note'},note));

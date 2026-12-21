@@ -5,6 +5,7 @@ function buildAnim(){
   const ensure=eid=>{let e=ents.get(eid);if(!e){e={eid,ts:[],st:[],flags:0,flagT:[],t0:Infinity,t1:Infinity};ents.set(eid,e);}return e;};
   for(const row of r0.log){const [t,code,eid,ni]=row;const nodeId=ids[ni];
     if(code===10||code===11){const k=nodeId+'#b'+row[4];(brk[k]=brk[k]||[]);if(code===10)brk[k].push([t,Infinity,row[5],row[6]]);else{const a=brk[k];if(a.length)a[a.length-1][1]=t;}continue;}
+    if(code===12||code===13){const e=ensure(eid);(e.hold=e.hold||[]).push([t,code===12?row[4]:-row[4]]);}
     if(code>=12&&code<=15){(pev[ni]=pev[ni]||[]).push([t,code===12?row[4]:code===13?-row[4]:0,code===14?1:code===15?-1:0]);continue;}
     if(code===8||code===9){const k=nodeId+'#'+row[4];(brk[k]=brk[k]||[]);if(code===8)brk[k].push([t,Infinity]);else{const a=brk[k];if(a.length)a[a.length-1][1]=t;}continue;}
     const e=ensure(eid);let s=null;
@@ -28,13 +29,15 @@ function buildLegend(){const L=$('#legend');if(!anim){L.classList.remove('on');r
   else{const H=Math.max(0,...anim.list.map(e=>e.heat||0));items=Array.from({length:Math.min(H,8)},(_,i)=>['Heat '+(i+1),`background:${SERIES[i]}`]);if(H>8)items.push(['Colors repeat after 8','background:transparent']);}
   items.push(['Retested','border:2px solid #f47230;background:#fff'],['NO-GO recorded','border:2px solid #ec4647;background:#fff'],['Grader on break','background:#6a4ce2;border-radius:2px']);
   L.innerHTML=`<div style="display:flex;align-items:center;gap:6px;margin-bottom:5px;font-weight:600;color:var(--ink)">Color by <select class="mini" id="colorBy"><option value="type"${colorBy==='type'?' selected':''}>soldier type</option><option value="heat"${colorBy==='heat'?' selected':''}>heat</option></select></div>`+
-    items.map(([n,st])=>`<div class="li"><i style="${st}"></i>${esc(n)}</div>`).join('')+(anim.pools.length?'<div id="poolTray"></div>':'');
+    items.map(([n,st])=>`<div class="li"><i style="${st}"></i>${esc(n)}</div>`).join('')+(anim.pools.length?`<div class="li"><i style="background:#c9a227;border:1px solid #141414;border-radius:2px;transform:rotate(45deg) scale(.75)"></i>${esc(anim.pools.map(p=>p.name).join(', '))} in use</div>`:'');
   L.classList.add('on');$('#colorBy').onchange=ev=>{colorBy=ev.target.value;buildLegend();drawFrame(anim.t,true);};}
+const unitPool=[];let gUnits=null;function getUnit(i){if(!gUnits)gUnits=el('g',{},svg);let u=unitPool[i];if(!u){u=el('rect',{x:-3.2,y:-3.2,width:6.4,height:6.4,rx:1.2,fill:'#c9a227',stroke:'#141414','stroke-width':1.1},gUnits);unitPool[i]=u;}return u;}
 function getCircle(i){let c=pool[i];if(!c){c=el('circle',{r:5,'stroke-width':2},gEnt);pool[i]=c;}return c;}
 function drawFrame(t,force){
-  if(!anim)return;anim.t=t;let k=0;const qs={},ds={},busy={},srcs={},bsv={};const edgesById={};model.edges.forEach(e=>edgesById[e.id]=e);
+  if(!anim)return;anim.t=t;let k=0,ku=0;const qs={},ds={},busy={},srcs={},bsv={};const edgesById={};model.edges.forEach(e=>edgesById[e.id]=e);
   const place=(e,x,y,r=5)=>{const c=getCircle(k++);c.setAttribute('r',r);c.setAttribute('cx',x.toFixed(1));c.setAttribute('cy',y.toFixed(1));c.setAttribute('fill',entColor(e));
-    let fl=0;for(const [ft,f] of e.flagT){if(ft<=t)fl=Math.max(fl,f);}c.setAttribute('stroke',fl===2?'#ec4647':(fl===1?'#f47230':'#ffffff'));c.setAttribute('visibility','visible');};
+    let fl=0;for(const [ft,f] of e.flagT){if(ft<=t)fl=Math.max(fl,f);}c.setAttribute('stroke',fl===2?'#ec4647':(fl===1?'#f47230':'#ffffff'));c.setAttribute('visibility','visible');
+    if(e.hold){let hd=0;for(const [ht,d] of e.hold){if(ht<=t)hd+=d;else break;}for(let j=0;j<Math.min(hd,3);j++){const u=getUnit(ku++);u.setAttribute('transform',`translate(${(x+(j-(Math.min(hd,3)-1)/2)*6).toFixed(1)},${(y-r-4.5).toFixed(1)}) rotate(45)`);u.setAttribute('visibility','visible');}}};
   for(const e of anim.list){if(e.t0>t)break;if(e.t1<=t)continue;const i=bs(e.ts,t);if(i<0)continue;const s=e.st[i];
     if(s.k==='q'){(qs[s.n]=qs[s.n]||[]).push([s.tq,e]);}
     else if(s.k==='dly'){(ds[s.n]=ds[s.n]||[]).push([s.tq,e]);}
@@ -53,6 +56,10 @@ function drawFrame(t,force){
     arr.slice(0,cols*2).forEach(([_,e],j)=>{const r=Math.floor(j/cols),c=j%cols;place(e,ne.b.x+13+c*10,ne.b.y+ne.b.h-12-r*10);});}
   for(const nId in srcs){const ne=nodeEls[nId];if(!ne)continue;srcs[nId].slice(0,30).forEach((e,j)=>place(e,ne.b.x+ne.b.w-10-(j%10)*9,ne.b.y+ne.b.h+6+Math.floor(j/10)*9));}
   for(let i=k;i<pool.length;i++)pool[i].setAttribute('visibility','hidden');
+  for(let i=ku;i<unitPool.length;i++)unitPool[i].setAttribute('visibility','hidden');
+  (results.model.pools||[]).forEach((rp,pi)=>{const pe=poolEls[rp.id],ap=anim.pools[pi];if(!pe||!ap)return;const i=bs(ap.ts,t);const b=i<0?0:ap.busy[i],kb=i<0?0:ap.brk[i];const idle=Math.max(0,pe.c-b-kb);
+    pe.cells.forEach((r,j)=>{const x=j*pe.c/pe.cells.length;const st=x<idle?'idle':(x<idle+kb?'brk':'out');r.setAttribute('fill',st==='idle'?'#c9a227':(st==='brk'?'#6a4ce2':'#ffffff'));r.setAttribute('stroke',st==='brk'?'#6a4ce2':(st==='idle'?'#8a6a00':'#d9c27a'));r.setAttribute('stroke-dasharray',st==='out'?'2 2':'');});
+    pe.cnt.textContent=`${idle} idle · ${b} in use`+(kb?` · ${kb} on break`:'');});
   for(const n of model.nodes){const ne=nodeEls[n.id];if(!ne)continue;
     if(n.type==='station'){const q=(qs[n.id]||[]).length;ne.qtext.textContent=q?('Queue '+q+(q>42?' (showing 42)':'')):'';
       if(ne.batch){const B=n.batch;const old=q?Math.min(...qs[n.id].map(x=>x[0])):null;const run=(bsv[n.id]||[]).length;
@@ -64,8 +71,6 @@ function drawFrame(t,force){
 }
     if((n.type==='delay'||n.type==='custom')&&ne.count){const d=(ds[n.id]||[]).length;ne.count.textContent=d?d+(n.type==='delay'?' resting':' inside'):'';}
     if(n.type==='sink'&&ne.count){const a=anim.sinkT[n.id]||[];const c=bs(a,t)+1;ne.count.textContent=c+' out';}}
-  const PT=$('#poolTray');if(PT){PT.innerHTML=anim.pools.map(p=>{const i=bs(p.ts,t);const b=i<0?0:p.busy[i],k=i<0?0:p.brk[i];const cells=Math.min(p.c,24);
-    return `<div class="pt"><div class="ptn"><b>${esc(p.name)}</b><span>${b} of ${p.c} busy${k?` · ${k} on break`:''}</span></div><div class="ptc">${Array.from({length:cells},(_,j)=>{const x=j*p.c/cells;return `<i class="${x<b?'b':(x<b+k?'k':'')}"></i>`;}).join('')}</div></div>`;}).join('');}
   const S=$('#scrub');if(force||!S._drag)S.value=Math.round(t/anim.tEnd*1000);
   $('#clock').innerHTML=`<b>${clockStr(t)||fmt(t,0)}</b>${fmt(t,0)} / ${fmt(anim.tEnd,0)} min${anim.truncated?' (log truncated)':''}`;}
 function loop(ts){if(!playing)return;const dt=Math.min(0.1,(ts-lastTs)/1000);lastTs=ts;let t=anim.t+dt*(+$('#pbSpeed').value);if(t>=anim.tEnd){t=anim.tEnd;drawFrame(t);stopPlay();return;}drawFrame(t);requestAnimationFrame(loop);}

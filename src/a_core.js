@@ -7,6 +7,7 @@ const $ = s => document.querySelector(s);
 const NS = 'http://www.w3.org/2000/svg';
 const SIZE = {source:[150,58], station:[160,80], delay:[140,74], custom:[160,70], sink:[118,54]};
 const VERSION = '__VERSION__';
+function poolSize(p){const c=Math.max(1,Math.round(+p.count||1)),per=Math.min(c,10),rows=Math.ceil(Math.min(c,40)/10);return [Math.max(150,per*14+28),58+rows*14];}
 const STARTER_CODE = 'def step(s):\n    """Describe what happens here."""\n    yield env.timeout(rng.uniform(1, 2))   # rng = this block\'s random stream\n    return next_block(s)\n';
 const DIST_PARAMS = {exponential:['mean'], normal:['mean','sd'], triangular:['min','mode','max'], uniform:['min','max'], lognormal:['mean','sd'], constant:['value']};
 let model = null, sel = null, results = null, anim = null, uid = 1;
