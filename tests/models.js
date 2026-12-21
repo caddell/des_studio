@@ -20,6 +20,15 @@ const M = {
   t3: {name: 't3', pools: [{id: 'p', name: 'Grader', count: 1}], nodes: [src('a', K(10), {maxArrivals: 5, firstAt: 0}),
     stn('S', 1, K(2), {staff: {pool: 'p', units: 1, until: 'out'}}), {id: 'd', type: 'delay', name: 'walk', delay: K(3)}, sink('out')],
     edges: [E('a', 'S'), E('S', 'd'), E('d', 'out')]},
+  // T11: "stay while soldiers wait" on a single station equals its own lanes
+  t11stay: {name: 't2', pools: [{id: 'p', name: 'Crew', count: 3}], nodes: [src('a', exp(1)), stn('S', 3, exp(2.5), {staff: {pool: 'p', units: 1, until: '@busy'}}), sink('out')], edges: [E('a', 'S'), E('S', 'out')]},
+  // T12: two stations share 2 graders; A is busy. Plain release vs A keeps its graders while busy.
+  t12plain: {name: 't12', pools: [{id: 'p', name: 'Graders', count: 2}], nodes: [src('a', exp(0.8), {maxArrivals: 300}), src('b', exp(3), {maxArrivals: 80}),
+    stn('A', 4, exp(1), {staff: {pool: 'p', units: 1, until: ''}}), stn('B', 4, exp(1), {staff: {pool: 'p', units: 1, until: ''}}), sink('out')],
+    edges: [E('a', 'A'), E('b', 'B'), E('A', 'out'), E('B', 'out')]},
+  t12stay: {name: 't12', pools: [{id: 'p', name: 'Graders', count: 2}], nodes: [src('a', exp(0.8), {maxArrivals: 300}), src('b', exp(3), {maxArrivals: 80}),
+    stn('A', 4, exp(1), {staff: {pool: 'p', units: 1, until: '@busy'}}), stn('B', 4, exp(1), {staff: {pool: 'p', units: 1, until: ''}}), sink('out')],
+    edges: [E('a', 'A'), E('b', 'B'), E('A', 'out'), E('B', 'out')]},
   // T5: starter Custom code vs a U(1,2) delay with the same name and position
   t5delay: {name: 't5', nodes: [src('a', exp(2)), {id: 'x', type: 'delay', name: 'Work', delay: {type: 'uniform', min: 1, max: 2}}, stn('S', 1, exp(1.5)), sink('out')],
     edges: [E('a', 'x'), E('x', 'S'), E('S', 'out')]},

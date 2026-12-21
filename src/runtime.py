@@ -149,8 +149,8 @@ def walk(s, frm, to, edge, t):
 def soldier(s, where, steps):
     """A soldier's whole life: run each element's step until one returns None."""
     while where is not None:
-        s.release_held(where)          # hand back shared units held "until" this block
         s.at = where
+        s.release_held(where)          # hand back shared units held "until" this block
         if where in sim.custom:
             sim.delay(s, where)        # show the soldier inside the Custom block
         try:
@@ -223,6 +223,7 @@ class Station:
         self.waits, self.svcs, self.bsizes = [], [], []
         self.served = self.balked = self.retests = self.nogo = 0
         self.bq, self.pending_breaks = [], []
+        self.kept, self.unit_waiters = [], []   # shared-resource units staying at this station
 
     # --- time-weighted statistics -------------------------------------------
     def acc(self):
@@ -383,25 +384,66 @@ class Pool:
             self.abusy += self.nbusy * dt; self.abrk += self.nbrk * dt; self.aw += self.nwait * dt
         self.last = env.now
 
-    def seize(self, s, units=1):
-        """Wait until `units` are free, then take them. Use: units = yield from pool.seize(s, 1)"""
+    def seize(self, s, units=1, stay_at=None):
+        """Wait until `units` are free, then take them. Use: units = yield from pool.seize(s, 1)
+
+        stay_at: a Station whose graders stay while soldiers wait there. A soldier at that
+        station first takes a unit the station is keeping, or one handed over by a soldier
+        who just finished, before asking the pool."""
         t0 = env.now
         self.acc(); self.nwait += 1
-        reqs = []
-        for _ in range(units):
-            req = self.res.request(priority=1)
-            yield req
-            reqs.append(req)
-        self.acc(); self.nwait -= 1; self.nbusy += units
+        st = stay_at
+        if st is not None and len(st.kept) >= units:
+            reqs, src = [st.kept.pop(0) for _ in range(units)], 1        # a grader already here
+        else:
+            w = {'k': units, 'ev': env.event(), 'reqs': [], 'dead': False}
+            if st is not None:
+                st.unit_waiters.append(w)
+            env.process(self._fetch(w))
+            src, reqs = yield w['ev']
+        self.acc(); self.nwait -= 1
+        if src == 0:
+            self.nbusy += units                                            # came from the pool
         if t0 >= sim.W:
             self.waits.append(env.now - t0); self.seizes += 1
-        sim.log(env.now, 12, s.id, self.idx, units)
+        sim.log(env.now, 12, s.id, self.idx, units, src, sim.idx.get(s.at, -1))
         return reqs
 
-    def release(self, s, reqs):
-        """Hand the units back."""
+    def _fetch(self, w):
+        """Ask the pool for w['k'] units, unless a grader at the station hands one over first."""
+        for _ in range(w['k']):
+            req = self.res.request(priority=1)
+            w['reqs'].append(req)
+            yield req
+            if w['dead']:
+                return
+        w['dead'] = True
+        w['ev'].succeed((0, w['reqs']))
+
+    def release(self, s, reqs, stay_at=None):
+        """Hand the units back to the pool, or keep them at `stay_at` if soldiers are waiting there."""
+        st = stay_at
+        node = sim.idx.get(s.at, -1)
+        if st is not None:
+            while st.unit_waiters and st.unit_waiters[0]['dead']:
+                st.unit_waiters.pop(0)
+            if st.unit_waiters:                                            # hand straight to the next soldier
+                w = st.unit_waiters.pop(0)
+                w['dead'] = True
+                for r in w['reqs']:
+                    if r.triggered:
+                        self.res.release(r)
+                    else:
+                        r.cancel()
+                sim.log(env.now, 13, s.id, self.idx, len(reqs), 1, node)
+                w['ev'].succeed((1, reqs))
+                return
+            if st.nq > len(st.kept) // max(1, len(reqs)):                  # someone will need it soon
+                st.kept.extend(reqs)
+                sim.log(env.now, 13, s.id, self.idx, len(reqs), 1, node)
+                return
         self.acc(); self.nbusy -= len(reqs)
-        sim.log(env.now, 13, s.id, self.idx, len(reqs))
+        sim.log(env.now, 13, s.id, self.idx, len(reqs), 0, node)
         for req in reqs:
             self.res.release(req)
 

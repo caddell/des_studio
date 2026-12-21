@@ -412,8 +412,8 @@ def walk(s, frm, to, edge, t):
 def soldier(s, where, steps):
     """A soldier's whole life: run each element's step until one returns None."""
     while where is not None:
-        s.release_held(where)          # hand back shared units held "until" this block
         s.at = where
+        s.release_held(where)          # hand back shared units held "until" this block
         if where in sim.custom:
             sim.delay(s, where)        # show the soldier inside the Custom block
         try:
@@ -486,6 +486,7 @@ class Station:
         self.waits, self.svcs, self.bsizes = [], [], []
         self.served = self.balked = self.retests = self.nogo = 0
         self.bq, self.pending_breaks = [], []
+        self.kept, self.unit_waiters = [], []   # shared-resource units staying at this station
 
     # --- time-weighted statistics -------------------------------------------
     def acc(self):
@@ -646,25 +647,66 @@ class Pool:
             self.abusy += self.nbusy * dt; self.abrk += self.nbrk * dt; self.aw += self.nwait * dt
         self.last = env.now
 
-    def seize(self, s, units=1):
-        """Wait until `units` are free, then take them. Use: units = yield from pool.seize(s, 1)"""
+    def seize(self, s, units=1, stay_at=None):
+        """Wait until `units` are free, then take them. Use: units = yield from pool.seize(s, 1)
+
+        stay_at: a Station whose graders stay while soldiers wait there. A soldier at that
+        station first takes a unit the station is keeping, or one handed over by a soldier
+        who just finished, before asking the pool."""
         t0 = env.now
         self.acc(); self.nwait += 1
-        reqs = []
-        for _ in range(units):
-            req = self.res.request(priority=1)
-            yield req
-            reqs.append(req)
-        self.acc(); self.nwait -= 1; self.nbusy += units
+        st = stay_at
+        if st is not None and len(st.kept) >= units:
+            reqs, src = [st.kept.pop(0) for _ in range(units)], 1        # a grader already here
+        else:
+            w = {'k': units, 'ev': env.event(), 'reqs': [], 'dead': False}
+            if st is not None:
+                st.unit_waiters.append(w)
+            env.process(self._fetch(w))
+            src, reqs = yield w['ev']
+        self.acc(); self.nwait -= 1
+        if src == 0:
+            self.nbusy += units                                            # came from the pool
         if t0 >= sim.W:
             self.waits.append(env.now - t0); self.seizes += 1
-        sim.log(env.now, 12, s.id, self.idx, units)
+        sim.log(env.now, 12, s.id, self.idx, units, src, sim.idx.get(s.at, -1))
         return reqs
 
-    def release(self, s, reqs):
-        """Hand the units back."""
+    def _fetch(self, w):
+        """Ask the pool for w['k'] units, unless a grader at the station hands one over first."""
+        for _ in range(w['k']):
+            req = self.res.request(priority=1)
+            w['reqs'].append(req)
+            yield req
+            if w['dead']:
+                return
+        w['dead'] = True
+        w['ev'].succeed((0, w['reqs']))
+
+    def release(self, s, reqs, stay_at=None):
+        """Hand the units back to the pool, or keep them at `stay_at` if soldiers are waiting there."""
+        st = stay_at
+        node = sim.idx.get(s.at, -1)
+        if st is not None:
+            while st.unit_waiters and st.unit_waiters[0]['dead']:
+                st.unit_waiters.pop(0)
+            if st.unit_waiters:                                            # hand straight to the next soldier
+                w = st.unit_waiters.pop(0)
+                w['dead'] = True
+                for r in w['reqs']:
+                    if r.triggered:
+                        self.res.release(r)
+                    else:
+                        r.cancel()
+                sim.log(env.now, 13, s.id, self.idx, len(reqs), 1, node)
+                w['ev'].succeed((1, reqs))
+                return
+            if st.nq > len(st.kept) // max(1, len(reqs)):                  # someone will need it soon
+                st.kept.extend(reqs)
+                sim.log(env.now, 13, s.id, self.idx, len(reqs), 1, node)
+                return
         self.acc(); self.nbusy -= len(reqs)
-        sim.log(env.now, 13, s.id, self.idx, len(reqs))
+        sim.log(env.now, 13, s.id, self.idx, len(reqs), 0, node)
         for req in reqs:
             self.res.release(req)
 
@@ -990,11 +1032,13 @@ const CG = (() => {
           const pref = sf ? `pools[${str(PK[sf.pool])}]` : '';
           const units = sf ? Math.max(1, Math.round(+sf.units || 1)) : 0;
           L.push('    with st.lanes.request(priority=1) as req:', '        yield req  # wait for a free lane');
-          if (sf) L.push(`        units = yield from ${pref}.seize(s, ${units})  # wait for ${units} of ${poolById[sf.pool].name}`);
+          const stay = sf && sf.until === '@busy';
+          if (sf) L.push(`        units = yield from ${pref}.seize(s, ${units}${stay ? ', stay_at=st' : ''})  # wait for ${units} of ${poolById[sf.pool].name}`);
           L.push('        lane = st.start(s)',
             `        d = ${svc}  # service time`, '        yield env.timeout(d)', `        ${pf > 0 && ma > 1 ? 'outcome = ' : ''}st.finish(s, lane, tq, d${fargs})`);
           if (sf) {
-            if (sf.until && byId[sf.until]) L.push(`        s.hold(${pref}, units, until=${str(K[sf.until])})  # ${poolById[sf.pool].name} stay with the soldier until ${name(sf.until)}`);
+            if (stay) L.push(`        ${pref}.release(s, units, stay_at=st)  # ${poolById[sf.pool].name} stay here while soldiers are waiting`);
+            else if (sf.until && byId[sf.until]) L.push(`        s.hold(${pref}, units, until=${str(K[sf.until])})  # ${poolById[sf.pool].name} stay with the soldier until ${name(sf.until)}`);
             else L.push(`        ${pref}.release(s, units)  # hand ${poolById[sf.pool].name} back`);
           }
         }
@@ -1161,7 +1205,7 @@ function render(){
       else if(c<=16){for(let i=0;i<c;i++){slots.push(el('rect',{x:x0+i*(sw+3),y:49,width:sw,height:14,rx:3,fill:'#e7e5df'},g));}}
       else{el('rect',{x:14,y:51,width:b.w-26,height:10,rx:5,fill:'#e7e5df'},g);ne.meter=el('rect',{x:14,y:51,width:0,height:10,rx:5,fill:'#c9a227'},g);}
       ne.slots=slots;ne.sw=sw;
-      const badges=[];if(+n.pFail>0)badges.push('retest');if(n.queueCap!==''&&n.queueCap!=null)badges.push('limit '+n.queueCap);if(n.breaks&&n.breaks.enabled)badges.push('breaks');if(isB)badges.push('batch '+n.batch.min+'-'+n.batch.max);const pl=!isB&&n.staff&&(model.pools||[]).find(p=>p.id===n.staff.pool);if(pl)badges.push(pl.name+(+n.staff.units>1?' \u00d7'+n.staff.units:''));
+      const badges=[];if(+n.pFail>0)badges.push('retest');if(n.queueCap!==''&&n.queueCap!=null)badges.push('limit '+n.queueCap);if(n.breaks&&n.breaks.enabled)badges.push('breaks');if(isB)badges.push('batch '+n.batch.min+'-'+n.batch.max);const pl=!isB&&n.staff&&(model.pools||[]).find(p=>p.id===n.staff.pool);if(pl)badges.push(pl.name+(+n.staff.units>1?' \u00d7'+n.staff.units:'')+(n.staff.until==='@busy'?' (stay)':''));
       if(badges.length){const bt=el('text',{x:b.w-8,y:b.h-5,'text-anchor':'end',fill:'#8b8d91','font-size':9.5},g);bt.textContent=badges.join(' · ');}
       ne.qtext=el('text',{x:b.w/2,y:b.h+15,'text-anchor':'middle',fill:'#8a6a00','font-size':11,'font-weight':700},g);
     }
@@ -1239,7 +1283,7 @@ document.addEventListener('paste',ev=>{if(/INPUT|SELECT|TEXTAREA/.test(document.
   let d=null;try{d=JSON.parse(ev.clipboardData.getData('text/plain'));}catch(e){return;}if(!d||!d.desStudioBlock||!d.node||!SIZE[d.node.type])return;ev.preventDefault();
   const n=JSON.parse(JSON.stringify(d.node));n.id=nid('n');const names=new Set(model.nodes.map(m=>m.name));if(names.has(n.name)){let i=2;while(names.has(n.name+' '+i))i++;n.name=n.name+' '+i;}
   const src=model.nodes.find(m=>m.id===d.node.id);n.x=src?src.x+40:Math.round((view.x+view.w/2)/10)*10;n.y=src?src.y+40:Math.round((view.y+view.h/2)/10)*10;
-  if(n.staff&&!(model.pools||[]).some(p=>p.id===n.staff.pool))n.staff={pool:'',units:1,until:''};else if(n.staff&&n.staff.until&&!node(n.staff.until))n.staff.until='';
+  if(n.staff&&!(model.pools||[]).some(p=>p.id===n.staff.pool))n.staff={pool:'',units:1,until:''};else if(n.staff&&n.staff.until&&n.staff.until!=='@busy'&&!node(n.staff.until))n.staff.until='';
   model.nodes.push(n);changed();select({kind:'node',id:n.id});toast('Pasted "'+n.name+'"');});
 function saveLocal(){try{localStorage.setItem('desstudio.model.v2',JSON.stringify(model));}catch(e){}}
 window.addEventListener('resize',()=>{if($('#model').classList.contains('on'))fitView();});
@@ -1383,8 +1427,8 @@ function nodeSetup(B,n){
       n.staff=n.staff||{pool:'',units:1,until:''};const sf=n.staff;
       F(g,'Staffed by',selIn(sf,'pool',[['','Its own lanes only'],...model.pools.map(p=>[p.id,p.name+' (shared)'])],()=>renderInspector()));
       if(sf.pool){const pr=h('div',{class:'params'});const p1=h('label',{class:'pin'},'Units needed');p1.appendChild(numIn(sf,'units',{min:1,int:true,blank:1}));pr.appendChild(p1);
-        const p2=h('label',{class:'pin',style:'flex:2'},'Keep them until');p2.appendChild(selIn(sf,'until',[['','Service ends'],...downstream(n).map(m=>[m.id,'reaching '+m.name])]));pr.appendChild(p2);g.appendChild(pr);
-        g.appendChild(h('div',{class:'note',style:'margin:2px 0 0'},'A soldier takes a lane, then waits for a free unit. Lanes limit how many can test at once; the shared pool limits how many graders there are.'));}}
+        const p2=h('label',{class:'pin',style:'flex:2'},'Back to the pool');p2.appendChild(selIn(sf,'until',[['','after each soldier'],['@busy','when no one is waiting here'],...downstream(n).map(m=>[m.id,'when the soldier reaches '+m.name])],()=>renderInspector()));pr.appendChild(p2);g.appendChild(pr);
+        g.appendChild(h('div',{class:'note',style:'margin:2px 0 0'},sf.until==='@busy'?'Graders stay at this station while anyone is waiting here, then go back. Other stations may wait longer.':'A soldier takes a lane, then waits for a free unit. Lanes limit how many can test at once; the pool limits how many graders there are.'));}}
     distEditor(B,n,'service','Service time per soldier');
     const o=h('div',{class:'grp'});B.appendChild(o);o.appendChild(h('div',{class:'gl'},'Options'));
     const cap=!blankish(n.queueCap);
@@ -1457,7 +1501,8 @@ function checkModel(){
     if(n.type!=='station'||!n.staff||!n.staff.pool||(n.batch&&n.batch.enabled))continue;
     const p=P.find(x=>x.id===n.staff.pool);if(!p){iss.push(['err',`"${n.name}" is staffed by a resource that no longer exists.`]);continue;}
     if((+n.staff.units||1)>(+p.count||1))iss.push(['err',`"${n.name}" needs ${n.staff.units} ${p.name} but there are only ${p.count}. Soldiers would wait forever.`]);
-    if(n.staff.until&&!downstream(n).some(m=>m.id===n.staff.until))iss.push(['warn',`"${n.name}" keeps ${p.name} until a block soldiers can't reach from there.`]);
+    if(n.staff.until==='@busy'){}
+    else if(n.staff.until&&!downstream(n).some(m=>m.id===n.staff.until))iss.push(['warn',`"${n.name}" keeps ${p.name} until a block soldiers can't reach from there.`]);
     else if(n.staff.until){const dn=downstream(n);const mid=N.filter(m=>m!==n&&m.type==='station'&&m.staff&&m.staff.pool===p.id&&dn.some(d=>d.id===m.id)&&(m.id===n.staff.until?false:downstream(m).some(d=>d.id===n.staff.until)));
       if(mid.length)iss.push(['warn',`Soldiers keep ${p.name} from "${n.name}" and need more at "${mid[0].name}" on the way. With a small pool that can deadlock.`]);}}
   return iss;}
@@ -1578,12 +1623,17 @@ document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>showView(b.data
 // ---------- animation ----------
 const pool=[];let playing=false,lastTs=0;
 function buildAnim(){
-  const r0=results.reps[0];const ids=results.model.nodes.map(n=>n.id);const ents=new Map();const brk={};const pev={};
+  const r0=results.reps[0];const ids=results.model.nodes.map(n=>n.id);const ents=new Map();const brk={};const pev={};const flights=[],park={};
   const ensure=eid=>{let e=ents.get(eid);if(!e){e={eid,ts:[],st:[],flags:0,flagT:[],t0:Infinity,t1:Infinity};ents.set(eid,e);}return e;};
   for(const row of r0.log){const [t,code,eid,ni]=row;const nodeId=ids[ni];
     if(code===10||code===11){const k=nodeId+'#b'+row[4];(brk[k]=brk[k]||[]);if(code===10)brk[k].push([t,Infinity,row[5],row[6]]);else{const a=brk[k];if(a.length)a[a.length-1][1]=t;}continue;}
-    if(code===12||code===13){const e=ensure(eid);(e.hold=e.hold||[]).push([t,code===12?row[4]:-row[4]]);}
-    if(code>=12&&code<=15){(pev[ni]=pev[ni]||[]).push([t,code===12?row[4]:code===13?-row[4]:0,code===14?1:code===15?-1:0]);continue;}
+    if(code===12||code===13){const e=ensure(eid),k=row[4],local=!!row[5],at=ids[row[6]];
+      // a unit from the pool flies to the station first; one handed over at the station appears at once
+      (e.hold=e.hold||[]).push(code===12?[local?t:t+FLY,k]:[t,-k]);
+      if(!local&&at)flights.push([t,ni,at,code===12?1:-1,k]);
+      if(local&&at)(park[at]=park[at]||[]).push([t,code===13?k:-k]);
+      (pev[ni]=pev[ni]||[]).push([t,local?0:(code===12?k:-k),0,(!local&&code===13)?k:0]);continue;}
+    if(code===14||code===15){(pev[ni]=pev[ni]||[]).push([t,0,code===14?1:-1,0]);continue;}
     if(code===8||code===9){const k=nodeId+'#'+row[4];(brk[k]=brk[k]||[]);if(code===8)brk[k].push([t,Infinity]);else{const a=brk[k];if(a.length)a[a.length-1][1]=t;}continue;}
     const e=ensure(eid);let s=null;
     switch(code){case 0:e.t0=t;e.heat=row[4];e.tidx=row[5];s={k:'src',n:nodeId};break;
@@ -1595,8 +1645,10 @@ function buildAnim(){
   const list=[...ents.values()].sort((a,b)=>a.t0-b.t0);
   const sinkT={};list.forEach(e=>{if(e.t1<Infinity){const s=e.st[e.st.length-1].n;(sinkT[s]=sinkT[s]||[]).push(e.t1);}});Object.values(sinkT).forEach(a=>a.sort((x,y)=>x-y));
   const tEnd=r0.summary.end;
-  const pools=(results.model.pools||[]).map((p,i)=>{const ev=pev[i]||[];const ts=[],busy=[],brk=[];let b=0,k=0;for(const [t,db,dk] of ev){b+=db;k+=dk;ts.push(t);busy.push(b);brk.push(k);}return {name:p.name,c:Math.max(1,Math.round(+p.count||1)),ts,busy,brk};});
-  anim={list,brk,sinkT,tEnd,t:0,pools,truncated:r0.log.length>=250000};
+  const pools=(results.model.pools||[]).map((p,i)=>{const ev=pev[i]||[];const ts=[],busy=[],brk=[],back=[];let b=0,k=0;for(const [t,db,dk,rb] of ev){b+=db;k+=dk;ts.push(t);busy.push(b);brk.push(k);if(rb)back.push([t,rb]);}return {id:p.id,name:p.name,c:Math.max(1,Math.round(+p.count||1)),ts,busy,brk,back};});
+  list.forEach(e=>{if(e.hold)e.hold.sort((a,b)=>a[0]-b[0]);});
+  const parked={};for(const id in park){let c=0;const ts=[],n=[];for(const [t,d] of park[id]){c+=d;ts.push(t);n.push(c);}parked[id]={ts,n};}
+  anim={list,brk,sinkT,tEnd,t:0,pools,flights,parked,truncated:r0.log.length>=250000};
   $('#scrub').max=1000;$('#scrub').value=0;buildLegend();drawFrame(0,true);}
 function bs(a,t){let lo=0,hi=a.length-1,r=-1;while(lo<=hi){const m=(lo+hi)>>1;if(a[m]<=t){r=m;lo=m+1;}else hi=m-1;}return r;}
 let colorBy='type';
@@ -1609,12 +1661,14 @@ function buildLegend(){const L=$('#legend');if(!anim){L.classList.remove('on');r
     items.map(([n,st])=>`<div class="li"><i style="${st}"></i>${esc(n)}</div>`).join('')+(anim.pools.length?`<div class="li"><i style="background:#c9a227;border:1px solid #141414;border-radius:2px;transform:rotate(45deg) scale(.75)"></i>${esc(anim.pools.map(p=>p.name).join(', '))} in use</div>`:'');
   L.classList.add('on');$('#colorBy').onchange=ev=>{colorBy=ev.target.value;buildLegend();drawFrame(anim.t,true);};}
 const unitPool=[];let gUnits=null;function getUnit(i){if(!gUnits)gUnits=el('g',{},svg);let u=unitPool[i];if(!u){u=el('rect',{x:-3.2,y:-3.2,width:6.4,height:6.4,rx:1.2,fill:'#c9a227',stroke:'#141414','stroke-width':1.1},gUnits);unitPool[i]=u;}return u;}
+const FLY=1.5;   // minutes of simulated time a unit takes to fly between its pool and a station (animation only)
+function diamond(x,y){const u=getUnit(kuG++);u.setAttribute('transform',`translate(${x.toFixed(1)},${y.toFixed(1)}) rotate(45)`);u.setAttribute('visibility','visible');}let kuG=0;
 function getCircle(i){let c=pool[i];if(!c){c=el('circle',{r:5,'stroke-width':2},gEnt);pool[i]=c;}return c;}
 function drawFrame(t,force){
-  if(!anim)return;anim.t=t;let k=0,ku=0;const qs={},ds={},busy={},srcs={},bsv={};const edgesById={};model.edges.forEach(e=>edgesById[e.id]=e);
+  if(!anim)return;anim.t=t;let k=0;kuG=0;const qs={},ds={},busy={},srcs={},bsv={};const edgesById={};model.edges.forEach(e=>edgesById[e.id]=e);
   const place=(e,x,y,r=5)=>{const c=getCircle(k++);c.setAttribute('r',r);c.setAttribute('cx',x.toFixed(1));c.setAttribute('cy',y.toFixed(1));c.setAttribute('fill',entColor(e));
     let fl=0;for(const [ft,f] of e.flagT){if(ft<=t)fl=Math.max(fl,f);}c.setAttribute('stroke',fl===2?'#ec4647':(fl===1?'#f47230':'#ffffff'));c.setAttribute('visibility','visible');
-    if(e.hold){let hd=0;for(const [ht,d] of e.hold){if(ht<=t)hd+=d;else break;}for(let j=0;j<Math.min(hd,3);j++){const u=getUnit(ku++);u.setAttribute('transform',`translate(${(x+(j-(Math.min(hd,3)-1)/2)*6).toFixed(1)},${(y-r-4.5).toFixed(1)}) rotate(45)`);u.setAttribute('visibility','visible');}}};
+    if(e.hold){let hd=0;for(const [ht,d] of e.hold){if(ht<=t)hd+=d;else break;}hd=Math.max(0,hd);for(let j=0;j<Math.min(hd,3);j++){const u=getUnit(kuG++);u.setAttribute('transform',`translate(${(x+(j-(Math.min(hd,3)-1)/2)*6).toFixed(1)},${(y-r-4.5).toFixed(1)}) rotate(45)`);u.setAttribute('visibility','visible');}}};
   for(const e of anim.list){if(e.t0>t)break;if(e.t1<=t)continue;const i=bs(e.ts,t);if(i<0)continue;const s=e.st[i];
     if(s.k==='q'){(qs[s.n]=qs[s.n]||[]).push([s.tq,e]);}
     else if(s.k==='dly'){(ds[s.n]=ds[s.n]||[]).push([s.tq,e]);}
@@ -1633,10 +1687,15 @@ function drawFrame(t,force){
     arr.slice(0,cols*2).forEach(([_,e],j)=>{const r=Math.floor(j/cols),c=j%cols;place(e,ne.b.x+13+c*10,ne.b.y+ne.b.h-12-r*10);});}
   for(const nId in srcs){const ne=nodeEls[nId];if(!ne)continue;srcs[nId].slice(0,30).forEach((e,j)=>place(e,ne.b.x+ne.b.w-10-(j%10)*9,ne.b.y+ne.b.h+6+Math.floor(j/10)*9));}
   for(let i=k;i<pool.length;i++)pool[i].setAttribute('visibility','hidden');
-  for(let i=ku;i<unitPool.length;i++)unitPool[i].setAttribute('visibility','hidden');
-  (results.model.pools||[]).forEach((rp,pi)=>{const pe=poolEls[rp.id],ap=anim.pools[pi];if(!pe||!ap)return;const i=bs(ap.ts,t);const b=i<0?0:ap.busy[i],kb=i<0?0:ap.brk[i];const idle=Math.max(0,pe.c-b-kb);
+  // units parked at a station (staying while soldiers wait) and units flying to or from their pool
+  for(const id in anim.parked){const ne=nodeEls[id],P=anim.parked[id];if(!ne)continue;const i=bs(P.ts,t);const c=i<0?0:Math.min(P.n[i],6);for(let j=0;j<c;j++)diamond(ne.b.x+ne.b.w-10-j*8,ne.b.y+9);}
+  for(const [t0,pi,at,dir] of anim.flights){if(t0>t)break;if(t>=t0+FLY)continue;const rp=(results.model.pools||[])[pi];const pe=rp&&poolEls[rp.id],ne=nodeEls[at];if(!pe||!ne)continue;
+    const a=[pe.b.x+pe.b.w/2,pe.b.y+pe.b.h/2],z=[ne.b.x+ne.b.w/2,ne.b.y+ne.b.h/2];let u=(t-t0)/FLY;u=u*u*(3-2*u);if(dir<0)u=1-u;
+    const lift=-28*Math.sin(Math.PI*u);diamond(a[0]+(z[0]-a[0])*u,a[1]+(z[1]-a[1])*u+lift);}
+  for(let i=kuG;i<unitPool.length;i++)unitPool[i].setAttribute('visibility','hidden');
+  (results.model.pools||[]).forEach((rp,pi)=>{const pe=poolEls[rp.id],ap=anim.pools[pi];if(!pe||!ap)return;const i=bs(ap.ts,t);const b=i<0?0:ap.busy[i],kb=i<0?0:ap.brk[i];let fly=0;for(const [bt,n] of ap.back){if(bt>t)break;if(t<bt+FLY)fly+=n;}const idle=Math.max(0,pe.c-b-kb-fly);
     pe.cells.forEach((r,j)=>{const x=j*pe.c/pe.cells.length;const st=x<idle?'idle':(x<idle+kb?'brk':'out');r.setAttribute('fill',st==='idle'?'#c9a227':(st==='brk'?'#6a4ce2':'#ffffff'));r.setAttribute('stroke',st==='brk'?'#6a4ce2':(st==='idle'?'#8a6a00':'#d9c27a'));r.setAttribute('stroke-dasharray',st==='out'?'2 2':'');});
-    pe.cnt.textContent=`${idle} idle · ${b} in use`+(kb?` · ${kb} on break`:'');});
+    pe.cnt.textContent=`${idle} in pool · ${b} out`+(kb?` · ${kb} on break`:'');});
   for(const n of model.nodes){const ne=nodeEls[n.id];if(!ne)continue;
     if(n.type==='station'){const q=(qs[n.id]||[]).length;ne.qtext.textContent=q?('Queue '+q+(q>42?' (showing 42)':'')):'';
       if(ne.batch){const B=n.batch;const old=q?Math.min(...qs[n.id].map(x=>x[0])):null;const run=(bsv[n.id]||[]).length;

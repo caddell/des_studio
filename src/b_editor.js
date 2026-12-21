@@ -76,7 +76,7 @@ function render(){
       else if(c<=16){for(let i=0;i<c;i++){slots.push(el('rect',{x:x0+i*(sw+3),y:49,width:sw,height:14,rx:3,fill:'#e7e5df'},g));}}
       else{el('rect',{x:14,y:51,width:b.w-26,height:10,rx:5,fill:'#e7e5df'},g);ne.meter=el('rect',{x:14,y:51,width:0,height:10,rx:5,fill:'#c9a227'},g);}
       ne.slots=slots;ne.sw=sw;
-      const badges=[];if(+n.pFail>0)badges.push('retest');if(n.queueCap!==''&&n.queueCap!=null)badges.push('limit '+n.queueCap);if(n.breaks&&n.breaks.enabled)badges.push('breaks');if(isB)badges.push('batch '+n.batch.min+'-'+n.batch.max);const pl=!isB&&n.staff&&(model.pools||[]).find(p=>p.id===n.staff.pool);if(pl)badges.push(pl.name+(+n.staff.units>1?' \u00d7'+n.staff.units:''));
+      const badges=[];if(+n.pFail>0)badges.push('retest');if(n.queueCap!==''&&n.queueCap!=null)badges.push('limit '+n.queueCap);if(n.breaks&&n.breaks.enabled)badges.push('breaks');if(isB)badges.push('batch '+n.batch.min+'-'+n.batch.max);const pl=!isB&&n.staff&&(model.pools||[]).find(p=>p.id===n.staff.pool);if(pl)badges.push(pl.name+(+n.staff.units>1?' \u00d7'+n.staff.units:'')+(n.staff.until==='@busy'?' (stay)':''));
       if(badges.length){const bt=el('text',{x:b.w-8,y:b.h-5,'text-anchor':'end',fill:'#8b8d91','font-size':9.5},g);bt.textContent=badges.join(' · ');}
       ne.qtext=el('text',{x:b.w/2,y:b.h+15,'text-anchor':'middle',fill:'#8a6a00','font-size':11,'font-weight':700},g);
     }
@@ -154,7 +154,7 @@ document.addEventListener('paste',ev=>{if(/INPUT|SELECT|TEXTAREA/.test(document.
   let d=null;try{d=JSON.parse(ev.clipboardData.getData('text/plain'));}catch(e){return;}if(!d||!d.desStudioBlock||!d.node||!SIZE[d.node.type])return;ev.preventDefault();
   const n=JSON.parse(JSON.stringify(d.node));n.id=nid('n');const names=new Set(model.nodes.map(m=>m.name));if(names.has(n.name)){let i=2;while(names.has(n.name+' '+i))i++;n.name=n.name+' '+i;}
   const src=model.nodes.find(m=>m.id===d.node.id);n.x=src?src.x+40:Math.round((view.x+view.w/2)/10)*10;n.y=src?src.y+40:Math.round((view.y+view.h/2)/10)*10;
-  if(n.staff&&!(model.pools||[]).some(p=>p.id===n.staff.pool))n.staff={pool:'',units:1,until:''};else if(n.staff&&n.staff.until&&!node(n.staff.until))n.staff.until='';
+  if(n.staff&&!(model.pools||[]).some(p=>p.id===n.staff.pool))n.staff={pool:'',units:1,until:''};else if(n.staff&&n.staff.until&&n.staff.until!=='@busy'&&!node(n.staff.until))n.staff.until='';
   model.nodes.push(n);changed();select({kind:'node',id:n.id});toast('Pasted "'+n.name+'"');});
 function saveLocal(){try{localStorage.setItem('desstudio.model.v2',JSON.stringify(model));}catch(e){}}
 window.addEventListener('resize',()=>{if($('#model').classList.contains('on'))fitView();});

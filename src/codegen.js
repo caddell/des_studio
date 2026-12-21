@@ -168,11 +168,13 @@ const CG = (() => {
           const pref = sf ? `pools[${str(PK[sf.pool])}]` : '';
           const units = sf ? Math.max(1, Math.round(+sf.units || 1)) : 0;
           L.push('    with st.lanes.request(priority=1) as req:', '        yield req  # wait for a free lane');
-          if (sf) L.push(`        units = yield from ${pref}.seize(s, ${units})  # wait for ${units} of ${poolById[sf.pool].name}`);
+          const stay = sf && sf.until === '@busy';
+          if (sf) L.push(`        units = yield from ${pref}.seize(s, ${units}${stay ? ', stay_at=st' : ''})  # wait for ${units} of ${poolById[sf.pool].name}`);
           L.push('        lane = st.start(s)',
             `        d = ${svc}  # service time`, '        yield env.timeout(d)', `        ${pf > 0 && ma > 1 ? 'outcome = ' : ''}st.finish(s, lane, tq, d${fargs})`);
           if (sf) {
-            if (sf.until && byId[sf.until]) L.push(`        s.hold(${pref}, units, until=${str(K[sf.until])})  # ${poolById[sf.pool].name} stay with the soldier until ${name(sf.until)}`);
+            if (stay) L.push(`        ${pref}.release(s, units, stay_at=st)  # ${poolById[sf.pool].name} stay here while soldiers are waiting`);
+            else if (sf.until && byId[sf.until]) L.push(`        s.hold(${pref}, units, until=${str(K[sf.until])})  # ${poolById[sf.pool].name} stay with the soldier until ${name(sf.until)}`);
             else L.push(`        ${pref}.release(s, units)  # hand ${poolById[sf.pool].name} back`);
           }
         }
