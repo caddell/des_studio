@@ -32,6 +32,17 @@ const M = {
   // T13: grader walks 1 min each way: soldier waits 1 min for the walk, grader busy 1 + 2 + 1 min
   t13: {name: 't13', pools: [{id: 'p', name: 'Grader', count: 1, walk: K(1)}], nodes: [src('a', K(10), {maxArrivals: 5, firstAt: 0}),
     stn('S', 1, K(2), {staff: {pool: 'p', units: 1, until: ''}}), sink('out')], edges: [E('a', 'S'), E('S', 'out')]},
+  // T14: 1 own lane + 2 helpers called at 1 waiting is an M/M/3 queue
+  t14: {name: 't2', pools: [{id: 'p', name: 'Crew', count: 3}], nodes: [src('a', exp(1)), stn('S', 1, exp(2.5), {staff: {mode: 'surge', pool: 'p', units: 1, max: 3, callAt: 1, until: '@busy'}}), sink('out')], edges: [E('a', 'S'), E('S', 'out')]},
+  // T15: 1 own lane, 1 helper called at 3 waiting who stays until no one is waiting (Markov chain in test_engine.py)
+  t15: {name: 't15', pools: [{id: 'p', name: 'Crew', count: 1}], nodes: [src('a', exp(1 / 0.9)), stn('S', 1, exp(1), {staff: {mode: 'surge', pool: 'p', units: 1, max: 2, callAt: 3, until: '@busy'}}), sink('out')], edges: [E('a', 'S'), E('S', 'out')]},
+  // T16: two stations compete for 3 walking helpers, with own-grader breaks, pool breaks, retests and a pool-staffed station
+  ...Object.fromEntries(['@busy', ''].map((until, i) => ['t16' + 'ab'[i], {name: 't16', pools: [{id: 'p', name: 'Graders', count: 3, walk: {type: 'uniform', min: 0.2, max: 0.8}, breaks: {enabled: true, first: 50, every: 100, duration: 10, servers: 1, stagger: 0}}],
+    nodes: [src('a', exp(6), {batch: 10, maxArrivals: 400}), src('b', exp(3), {maxArrivals: 100}),
+      stn('A', 3, exp(2), {pFail: 0.1, maxAttempts: 2, breaks: {enabled: true, first: 30, every: 60, duration: 10, servers: 2, stagger: 5}, staff: {mode: 'surge', pool: 'p', units: 1, max: 5, callAt: 4, until}}),
+      stn('B', 2, exp(2), {staff: {mode: 'surge', pool: 'p', units: 1, max: 4, callAt: 2, until}}),
+      stn('C', 2, exp(1), {staff: {pool: 'p', units: 1, until: ''}}), sink('out')],
+    edges: [E('a', 'A'), E('A', 'B'), E('b', 'C'), E('B', 'out'), E('C', 'out')]}])),
   // T5: starter Custom code vs a U(1,2) delay with the same name and position
   t5delay: {name: 't5', nodes: [src('a', exp(2)), {id: 'x', type: 'delay', name: 'Work', delay: {type: 'uniform', min: 1, max: 2}}, stn('S', 1, exp(1.5)), sink('out')],
     edges: [E('a', 'x'), E('x', 'S'), E('S', 'out')]},

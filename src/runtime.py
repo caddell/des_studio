@@ -216,6 +216,7 @@ class Station:
     def __init__(self, key, name, servers=1, queue_cap=None, batch=None):
         self.key, self.name, self.c = key, name, servers
         self.queue_cap, self.batch = queue_cap, batch
+        self.dispatches = batch is not None   # True: _dispatch() hands out lanes instead of self.lanes
         self.lanes = simpy.PriorityResource(env, capacity=servers)   # priority 0 = break, 1 = soldier
         self.free = list(range(servers))
         self.nq = self.nb = self.nbrk = 0
@@ -336,7 +337,7 @@ class Station:
     def grader_break(self, duration, delay=0):
         """One grader goes on break: finishes the current soldier, then the lane closes."""
         yield env.timeout(delay)
-        if self.batch is not None:
+        if self.dispatches:
             ev = env.event(); self.pending_breaks.append(ev); self._dispatch()
             lane = yield ev
             req = None
@@ -366,6 +367,113 @@ class Station:
                 'isBatch': self.batch is not None, 'batches': len(b),
                 'bsize': (sum(x[0] for x in b) / len(b)) if b else 0.0,
                 'timeouts': sum(x[1] for x in b), 'bsizes': b}
+
+
+
+class SurgeStation(Station):
+    """A station with its own lanes that calls helpers from a shared pool when it is overrun.
+
+    call_at   : call a helper when this many soldiers are waiting. Helpers already on the way
+                count against the line, so the station calls one helper per soldier over the limit.
+    max_lanes : most lanes open at once, own lanes plus helpers. Each helper opens one lane.
+    stay      : True  = a helper stays until no one is waiting here
+                False = a helper goes back after each soldier"""
+    def __init__(self, key, name, servers, max_lanes, pool, call_at, stay=True, queue_cap=None):
+        super().__init__(key, name, servers=servers, queue_cap=queue_cap)
+        self.dispatches = True
+        self.pool, self.max_lanes, self.call_at, self.stay = pool, max(servers, max_lanes), call_at, stay
+        self.closed = list(range(servers, self.max_lanes))   # lanes only a helper can open
+        self.here = {}       # open helper lane -> the pool unit working it
+        self.line = []       # one event per waiting soldier, first come first served
+        self.calls = []      # requests for helpers who have not arrived yet
+        self.ahelp, self.helped = 0.0, 0
+        self.id, self.at = -1, key   # lets the pool log a helper's trip under this station
+
+    def acc(self):
+        t0 = max(self.last, sim.W)
+        if env.now > t0:
+            self.ahelp += len(self.here) * (env.now - t0)
+        super().acc()
+
+    def full(self):
+        return (self.queue_cap is not None and self.nq >= self.queue_cap
+                and self.nb + self.nbrk >= self.c + len(self.here))
+
+    def get_lane(self, s):
+        """Wait for a lane (own lanes first, then helper lanes) and start service."""
+        ev = env.event()
+        self.line.append(ev)
+        self._dispatch()
+        lane = yield ev
+        self.acc(); self.nq -= 1; self.nb += 1
+        sim.log(env.now, 2, s.id, sim.idx[self.key], lane)
+        return lane
+
+    def finish(self, s, lane, tq, d, p_fail=0.0, max_attempts=1):
+        """Record service, then give the lane to the next soldier or send the helper back."""
+        self.acc(); self.nb -= 1
+        outcome = self._record(s, lane, tq, d, p_fail, max_attempts)
+        if lane in self.here and tq >= sim.W:
+            self.helped += 1
+        self.free.append(lane); self.free.sort()
+        if lane in self.here and not self.stay:
+            self._send_back(lane)
+        self._dispatch()
+        return outcome
+
+    def _dispatch(self):
+        while self.pending_breaks and self.free and self.free[0] < self.c:   # only own graders take breaks here
+            self.pending_breaks.pop(0).succeed(self.free.pop(0))
+        while self.line and self.free:
+            self.line.pop(0).succeed(self.free.pop(0))
+        for lane in [x for x in self.free if x in self.here]:                # no one waiting: helper goes back
+            self._send_back(lane)
+        want = max(0, min(len(self.line) - self.call_at + 1, len(self.closed)))
+        while len(self.calls) < want:
+            self._call()
+        for req in [r for r in reversed(self.calls) if not r.triggered][:len(self.calls) - want]:
+            self.calls.remove(req)                                           # line got shorter: withdraw the call
+            req.cancel()
+            self.pool.acc(); self.pool.nwait -= 1
+
+    def _call(self):
+        req = self.pool.res.request(priority=1)
+        self.calls.append(req)
+        self.pool.acc(); self.pool.nwait += 1
+        env.process(self._come(req))
+
+    def _come(self, req):
+        """One helper: wait until the pool has a free unit, walk over, open a lane."""
+        t0, p = env.now, self.pool
+        yield req
+        p.acc(); p.nbusy += 1
+        d = p.walk(p.rng) if p.walk else 0.0
+        sim.log(env.now, 12, -1, p.idx, 1, 0, sim.idx[self.key], round(d, 4))
+        if d > 0:
+            yield env.timeout(d)
+        p.acc(); p.nwait -= 1
+        if t0 >= sim.W:
+            p.waits.append(env.now - t0); p.seizes += 1
+        self.acc()
+        self.calls.remove(req)
+        lane = self.closed.pop(0)
+        self.here[lane] = req
+        sim.log(env.now, 16, -1, sim.idx[self.key], lane, round(d, 4))
+        self.free.append(lane); self.free.sort()
+        self._dispatch()
+
+    def _send_back(self, lane):
+        self.acc()
+        self.free.remove(lane)
+        self.closed.append(lane); self.closed.sort()
+        sim.log(env.now, 17, -1, sim.idx[self.key], lane)
+        self.pool.release(self, [self.here.pop(lane)])
+
+    def summary(self, span):
+        r = super().summary(span)
+        r['util'] = self.ab / (self.c * span + self.ahelp)    # busy lane time / open lane time
+        r.update(max_lanes=self.max_lanes, help=self.ahelp / span, helped=self.helped)
+        return r
 
 
 class Pool:

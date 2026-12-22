@@ -66,7 +66,7 @@ function poolSetup(B,p){
   const users=model.nodes.filter(n=>n.type==='station'&&n.staff&&n.staff.pool===p.id);
   const u=h('div',{class:'grp'});B.appendChild(u);u.appendChild(h('div',{class:'gl'},'Staffs these stations'));
   if(!users.length)u.appendChild(h('div',{class:'note',style:'margin:0'},'None yet. Select a station and choose this resource under "Staffed by".'));
-  users.forEach(n=>{const r=h('div',{class:'o'});const sp=h('span',{},esc(n.name)+(+n.staff.units>1?` <em class="chip">${n.staff.units} each</em>`:''));sp.onclick=()=>select({kind:'node',id:n.id});r.appendChild(sp);u.appendChild(r);});
+  users.forEach(n=>{const r=h('div',{class:'o'});const sp=h('span',{},esc(n.name)+(CG.surge(n,model.pools)?' <em class="chip">helps when busy</em>':+n.staff.units>1?` <em class="chip">${n.staff.units} each</em>`:''));sp.onclick=()=>select({kind:'node',id:n.id});r.appendChild(sp);u.appendChild(r);});
   const o=h('div',{class:'grp'});B.appendChild(o);o.appendChild(h('div',{class:'gl'},'Options'));
   const wk=!isZeroDist(p.walk);
   option(o,'Walk time',wk,wk?distLabel(p.walk)+' min each way':'',b=>{distEditor(b,p,'walk','Minutes between the pool and a station, each way');b.appendChild(h('div',{class:'note'},'Soldiers wait while a grader walks over, and the grader is unavailable while walking back. Handing off at the same station takes no walk.'));},v=>{p.walk=v?{type:'uniform',min:0.5,max:1.5}:{type:'constant',value:0};});
@@ -135,11 +135,20 @@ function nodeSetup(B,n){
       const add=h('button',{class:'lnk'},'+ Add a type');add.onclick=()=>{n.types.push({name:'Type '+(n.types.length+1),p:0.1});onEdit();drawT();};t.appendChild(add);};
     drawT();}
   if(n.type==='station'){
-    F(g,n.batch&&n.batch.enabled?'Batch servers':'Lanes (servers)',numIn(n,'servers',{min:1,int:true,blank:1}));
+    F(g,n.batch&&n.batch.enabled?'Batch servers':CG.surge(n,model.pools)?'Own lanes (servers)':'Lanes (servers)',numIn(n,'servers',{min:1,int:true,blank:1}));
     if(!(n.batch&&n.batch.enabled)&&(model.pools||[]).length){
       n.staff=n.staff||{pool:'',units:1,until:''};const sf=n.staff;
-      F(g,'Staffed by',selIn(sf,'pool',[['','Its own lanes only'],...model.pools.map(p=>[p.id,p.name+' (shared)'])],()=>renderInspector()));
-      if(sf.pool){const pr=h('div',{class:'params'});const p1=h('label',{class:'pin'},'Units needed');p1.appendChild(numIn(sf,'units',{min:1,int:true,blank:1}));pr.appendChild(p1);
+      const pick={v:sf.pool&&sf.mode==='surge'?'+'+sf.pool:sf.pool};
+      const setStaff=()=>{const sg=pick.v[0]==='+',was=sf.mode==='surge';sf.pool=sg?pick.v.slice(1):pick.v;
+        if(sg){const own=Math.max(1,+n.servers||1),p=poolById(sf.pool);Object.assign(sf,{mode:'surge',units:1,until:'@busy',max:sf.max||own+Math.min(2,+p.count||1),callAt:sf.callAt||Math.max(2,own)});}
+        else{delete sf.mode;if(was)sf.until='';}
+        onEdit();renderInspector();};
+      F(g,'Staffed by',selIn(pick,'v',[['','Its own lanes only'],...model.pools.map(p=>['+'+p.id,'Own lanes + '+p.name]),...model.pools.map(p=>[p.id,p.name+' only (shared)'])],setStaff));
+      if(sf.pool&&sf.mode==='surge'){const pr=h('div',{class:'params'});const pin=(l,i)=>{const p=h('label',{class:'pin'},l);p.appendChild(i);pr.appendChild(p);};
+        pin('Call help at (waiting)',numIn(sf,'callAt',{min:1,int:true,blank:1}));pin('Max lanes in all',numIn(sf,'max',{min:1,int:true,blank:1}));g.appendChild(pr);
+        F(g,'Back to the pool',selIn(sf,'until',[['@busy','when no one is waiting here'],['','after each soldier']]));
+        g.appendChild(h('div',{class:'note',style:'margin:2px 0 0'},'When enough soldiers are waiting, a helper comes and opens one more lane, up to the maximum. If the pool is empty, the call waits until a unit is free or the line gets shorter.'));}
+      else if(sf.pool){const pr=h('div',{class:'params'});const p1=h('label',{class:'pin'},'Units needed');p1.appendChild(numIn(sf,'units',{min:1,int:true,blank:1}));pr.appendChild(p1);
         const p2=h('label',{class:'pin',style:'flex:2'},'Back to the pool');p2.appendChild(selIn(sf,'until',[['','after each soldier'],['@busy','when no one is waiting here'],...downstream(n).map(m=>[m.id,'when the soldier reaches '+m.name])],()=>renderInspector()));pr.appendChild(p2);g.appendChild(pr);
         g.appendChild(h('div',{class:'note',style:'margin:2px 0 0'},sf.until==='@busy'?'Graders stay at this station while anyone is waiting here, then go back. Other stations may wait longer.':'A soldier takes a lane, then waits for a free unit. Lanes limit how many can test at once; the pool limits how many graders there are.'));}}
     distEditor(B,n,'service','Service time per soldier');
@@ -213,9 +222,12 @@ function checkModel(){
     if(n.type==='custom'&&!/^def\s+step\s*\(/m.test(n.code||''))iss.push(['err',`"${n.name}" needs a function called step(s).`]);
     if(n.type!=='station'||!n.staff||!n.staff.pool||(n.batch&&n.batch.enabled))continue;
     const p=P.find(x=>x.id===n.staff.pool);if(!p){iss.push(['err',`"${n.name}" is staffed by a resource that no longer exists.`]);continue;}
+    const sg=CG.surge(n,P);
+    if(sg){if(sg.max<=sg.own)iss.push(['warn',`"${n.name}" never gets help: its maximum lanes must be more than its own ${sg.own}.`]);
+      if(!blankish(n.queueCap)&&+n.queueCap<sg.callAt)iss.push(['warn',`"${n.name}" never gets help: its queue limit (${n.queueCap}) is below the ${sg.callAt} waiting that calls it.`]);continue;}
     if((+n.staff.units||1)>(+p.count||1))iss.push(['err',`"${n.name}" needs ${n.staff.units} ${p.name} but there are only ${p.count}. Soldiers would wait forever.`]);
     if(n.staff.until==='@busy'){}
     else if(n.staff.until&&!downstream(n).some(m=>m.id===n.staff.until))iss.push(['warn',`"${n.name}" keeps ${p.name} until a block soldiers can't reach from there.`]);
-    else if(n.staff.until){const dn=downstream(n);const mid=N.filter(m=>m!==n&&m.type==='station'&&m.staff&&m.staff.pool===p.id&&dn.some(d=>d.id===m.id)&&(m.id===n.staff.until?false:downstream(m).some(d=>d.id===n.staff.until)));
+    else if(n.staff.until){const dn=downstream(n);const mid=N.filter(m=>m!==n&&m.type==='station'&&m.staff&&m.staff.pool===p.id&&!CG.surge(m,P)&&dn.some(d=>d.id===m.id)&&(m.id===n.staff.until?false:downstream(m).some(d=>d.id===n.staff.until)));
       if(mid.length)iss.push(['warn',`Soldiers keep ${p.name} from "${n.name}" and need more at "${mid[0].name}" on the way. With a small pool that can deadlock.`]);}}
   return iss;}

@@ -17,6 +17,13 @@ const CG = (() => {
       default: return g('value');
     }
   }
+  // Own lanes plus helpers: returns null unless this station calls a shared resource when it is overrun.
+  function surge(n, pools) {
+    const sf = n.staff;
+    if (n.type !== 'station' || !sf || sf.mode !== 'surge' || (n.batch && n.batch.enabled) || !(pools || []).some(p => p.id === sf.pool)) return null;
+    const own = Math.max(1, Math.round(+n.servers || 1));
+    return { own, max: Math.max(own, Math.round(+sf.max || own)), callAt: Math.max(1, Math.round(+sf.callAt || 1)), stay: sf.until === '@busy' };
+  }
   const isZero = d => !d || (d.type === 'constant' && !(+d.value > 0));
   function keys(model) {
     const K = {}, used = new Set(['route']);
@@ -142,6 +149,8 @@ const CG = (() => {
         const pf = +n.pFail || 0, ma = Math.max(1, Math.round(+n.maxAttempts || 1));
         const fargs = pf > 0 ? `, p_fail=${num(pf)}, max_attempts=${ma}` : '';
         let ctor = `Station(${str(k)}, ${str(n.name)}, servers=${Math.max(1, Math.round(+n.servers || 1))}`;
+        const sg = surge(n, model.pools), pname = sg ? poolById[n.staff.pool].name : '';
+        if (sg) ctor = `SurgeStation(${str(k)}, ${str(n.name)}, servers=${sg.own}, max_lanes=${sg.max}, pool=pools[${str(PK[n.staff.pool])}], call_at=${sg.callAt}, stay=${sg.stay ? 'True' : 'False'}`;
         if (cap != null) ctor += `, queue_cap=${cap}`;
         if (B) { const T = (B.timeout === '' || B.timeout == null) ? 'None' : num(B.timeout);
           ctor += `, batch=Batch(min=${Math.max(1, Math.round(+B.min || 1))}, max=${Math.max(Math.round(+B.min || 1), Math.round(+B.max || 1))}, timeout=${T}${B.mode === 'common' ? `, common_time=lambda: ${svc}` : ''})`; }
@@ -150,7 +159,8 @@ const CG = (() => {
         L.push(`# built in build():  ${ctor}`, '');
         L.push(`def step_${k}(s):`);
         L.push(doc(`${n.name}: ${n.servers} ${B ? 'batch server' : 'lane'}${+n.servers > 1 ? 's' : ''}, service ${DL(n.service)} min${B ? `, batches of ${B.min} to ${B.max}${B.timeout !== '' && B.timeout != null ? ', max wait ' + B.timeout + ' min' : ''}` : ''}.`));
-        if (!B && n.staff && poolById[n.staff.pool]) L.push(`    # staffed by the shared resource ${poolById[n.staff.pool].name}`);
+        if (sg) L.push(`    # ${pname} help when ${sg.callAt} ${sg.callAt > 1 ? 'are' : 'is'} waiting, up to ${sg.max} lanes in all`);
+        else if (!B && n.staff && poolById[n.staff.pool]) L.push(`    # staffed by the shared resource ${poolById[n.staff.pool].name}`);
         L.push(`    st = stations[${str(k)}]`);
         if (cap != null) {
           const balk = model.edges.filter(e => e.from === n.id && e.cond === 'balk');
@@ -163,6 +173,10 @@ const CG = (() => {
           L.push(`    lane, group, d = yield from st.join_batch(s)  # wait for ${B.min} soldiers${B.timeout !== '' && B.timeout != null ? ' or ' + B.timeout + ' min' : ''}`);
           if (B.mode !== 'common') L.push(`    d = ${svc}  # each soldier's own time`);
           L.push('    yield env.timeout(d)', `    ${pf > 0 && ma > 1 ? 'outcome = ' : ''}st.finish_batch(s, lane, group, tq, d${fargs})`);
+        } else if (sg) {
+          L.push(`    lane = yield from st.get_lane(s)  # wait for an own lane or one opened by ${pname}`,
+            `    d = ${svc}  # service time`, '    yield env.timeout(d)',
+            `    ${pf > 0 && ma > 1 ? 'outcome = ' : ''}st.finish(s, lane, tq, d${fargs})  # helpers ${sg.stay ? 'leave once no one is waiting' : 'go back after each soldier'}`);
         } else {
           const sf = n.staff && n.staff.pool && poolById[n.staff.pool] ? n.staff : null;
           const pref = sf ? `pools[${str(PK[sf.pool])}]` : '';
@@ -259,6 +273,6 @@ const CG = (() => {
     const modelCode = ML.join('\n');
     return { blocks, setup, modelCode, header, main, keys: K, poolKeys: PK, lineMap, poolCode };
   }
-  return { gen, sample };
+  return { gen, sample, surge };
 })();
 if (typeof module !== 'undefined') module.exports = CG;
