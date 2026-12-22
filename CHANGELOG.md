@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.2.0 (2026-12-22)
+Backward compatible with 2.1.0: existing models load and reproduce their results exactly.
+- A station can use its own lanes and a shared resource together. "Staffed by" has a new choice, "Own lanes + Graders" (or any resource): when enough soldiers are waiting, the station calls units from the pool, and each one opens an extra lane up to a maximum number of lanes.
+- Helpers go back when no one is waiting, or after each soldier. A call the pool has not answered is withdrawn if the line gets shorter.
+- Helper lanes show as dashed cells that fill when a helper opens them. Results and CSVs add average helper lanes and soldiers served by helpers; utilization is busy time over open lane time.
+
 ## 2.1.0 (2026-12-21)
 Backward compatible with 2.0.0: v2 models load and reproduce 2.0.0 results exactly.
 - Shared resources: a Resource block on the canvas (for example Graders) with optional breaks. Idle units sit as gold cells in the pool icon; a unit in use travels with its soldier as a gold diamond and its cell empties until it returns. Dashed links show which stations a pool staffs. Units animate flying between the pool and stations.

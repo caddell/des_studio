@@ -67,6 +67,25 @@ let ok = true; const check = (l, c, d = '') => { ok = ok && !!c; console.log((c 
   await p.evaluate(() => { loadModel(TEMPLATES('aft')); }); await runAndWait();
   await p.evaluate(() => drawFrame(95, true)); await p.screenshot({path: '/tmp/b7_tray.png'});
   await p.evaluate(() => showView('results')); await new Promise(r => setTimeout(r, 500)); await p.screenshot({path: '/tmp/b8_results.png', fullPage: true});
+  // T17: own lanes plus helpers, set up through the inspector
+  await p.evaluate(() => { showView('model'); loadModel(TEMPLATES('aft')); node('mdl').servers = 4; inspTab = 'setup'; select({kind: 'node', id: 'mdl'}); });
+  const sid = await p.evaluate(() => { const s = [...document.querySelectorAll('#insp select')].find(x => /Own lanes \+/.test(x.textContent)); s.id = 'staffSel'; return [...s.options].map(o => o.value); });
+  await p.select('#staffSel', '+graders');
+  const st1 = await p.evaluate(() => ({staff: node('mdl').staff, labels: [...document.querySelectorAll('#insp label')].map(x => x.textContent), slots: nodeEls.mdl.slots.length}));
+  check('T17 choosing helpers fills in defaults and shows the helper lanes', st1.staff.mode === 'surge' && st1.staff.max === 6 && st1.staff.callAt === 4 && st1.slots === 6 && st1.labels.some(l => /Max lanes in all/.test(l)), JSON.stringify([sid, st1.staff]));
+  await p.screenshot({path: '/tmp/c1_setup.png'});
+  await runAndWait();
+  const sr = await p.evaluate(() => { const s = stationAgg(results.reps).find(x => x.max_lanes); const iv = Object.values(anim.help).flat(); return {name: s.name, max: s.max_lanes, help: s.help.m, helped: s.helped.m, opened: iv.length, closed: iv.every(x => x[1] < Infinity), at: iv.length ? iv[0][0] + 2.2 : 0}; });
+  check('T17 helpers open lanes in the run and all go back', sr.max === 6 && sr.helped > 0 && sr.opened > 0 && sr.closed, JSON.stringify(sr));
+  await p.evaluate(t => { select(null); drawFrame(t, true); }, sr.at); await p.screenshot({path: '/tmp/c2_anim.png'});
+  await p.evaluate(() => showView('results')); await new Promise(r => setTimeout(r, 500));
+  check('T17 results table lists helper columns', await p.evaluate(() => /Served by helpers/.test(document.querySelector('#results').textContent)));
+  await p.screenshot({path: '/tmp/c3_results.png', fullPage: true});
+  await p.evaluate(() => { showView('model'); node('mdl').staff.max = 4; node('mdl').queueCap = 2; });
+  check('T17 warns when help can never be called', await p.evaluate(() => checkModel().some(i => /never gets help/.test(i[1]))));
+  await p.evaluate(() => { node('mdl').staff.max = 6; node('mdl').queueCap = ''; select({kind: 'node', id: 'mdl'}); const s = [...document.querySelectorAll('#insp select')].find(x => /Own lanes \+/.test(x.textContent)); s.id = 'staffSel'; });
+  await p.select('#staffSel', 'graders');
+  check('T17 switching to shared only clears the helper mode', await p.evaluate(() => !node('mdl').staff.mode && node('mdl').staff.until === '' && nodeEls.mdl.slots.length === 4));
   // validate still works through the worker
   await p.evaluate(() => showView('validate')); await p.click('#vRun'); await p.waitForFunction(() => document.querySelector('#validate table'), {timeout: 180000});
   const cov = await p.evaluate(() => [...document.querySelectorAll('#validate .badge')].map(x => x.textContent));

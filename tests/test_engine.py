@@ -1,4 +1,4 @@
-"""Engine acceptance tests T1, T2, T3, T5, T6, T7. Run: python3 tests/test_engine.py (needs node and simpy)."""
+"""Engine acceptance tests T1 to T16. Run: python3 tests/test_engine.py (needs node and simpy)."""
 import json, math, pathlib, statistics, subprocess, sys
 
 HERE = pathlib.Path(__file__).parent
@@ -90,5 +90,68 @@ r = reps('t13', 1, 200, 0)[0]
 check('T13 walk time: each soldier waits exactly 1 min and spends 3 min in system', abs(r['stations'][0]['Wq'] - 1) < 1e-9 and abs(r['summary']['tis'] - 3) < 1e-9,
       f"Wq {r['stations'][0]['Wq']}, tis {r['summary']['tis']}")
 check('T13 walk time: grader busy 4 min per soldier (19 of 43 min, last walk back cut by run end)', abs(r['pools'][0]['util'] - 19 / 43) < 1e-9, f"{r['pools'][0]['util']:.6f}")
+
+# T14: helpers called at 1 waiting, pool never short: same sample path as 3 own lanes
+a = reps('t2own', 3, 2000, 0); b = reps('t14', 3, 2000, 0)
+check('T14 1 own lane + 2 instant helpers == 3 own lanes', all(abs(x['summary']['tis'] - y['summary']['tis']) < 1e-9 for x, y in zip(a, b)),
+      f"{a[0]['summary']['tis']:.6f} vs {b[0]['summary']['tis']:.6f}")
+
+
+# T15: call at 3 waiting, helper stays until the line is empty, against the exact Markov chain
+def surge_chain(lam, mu, Q, N=400):
+    """States (n in station, helper here). Returns avg queue and avg helpers, by uniformized power iteration."""
+    P = {(n, 0): 0.0 for n in range(Q + 1)} | {(n, 1): 0.0 for n in range(1, N)}
+    P[(0, 0)] = 1.0
+    L = lam + 2 * mu
+    moves = {}
+    for n, h in P:
+        up = (n + 1, 1 if h or n + 1 - 1 >= Q else 0)
+        m = [(up if up in P else (n, h), lam)]
+        if h == 0 and n >= 1: m.append(((n - 1, 0), mu))
+        if h == 1 and n == 1: m.append(((0, 0), mu))                       # helper alone finishes and leaves
+        if h == 1 and n == 2: m += [((1, 1), mu), ((1, 0), mu)]            # own lane or helper finishes, no one waiting
+        if h == 1 and n >= 3: m.append(((n - 1, 1), 2 * mu))
+        moves[(n, h)] = m
+    for _ in range(6000):
+        new = {k: v * (1 - sum(r for _, r in moves[k]) / L) for k, v in P.items()}
+        for k, v in P.items():
+            for to, r in moves[k]:
+                new[to] += v * r / L
+        P = new
+    lq = sum(v * max(0, n - (2 if h else 1)) for (n, h), v in P.items())
+    return lq, sum(v for (n, h), v in P.items() if h)
+
+
+lq, hp = surge_chain(0.9, 1.0, 3, 60)
+R = reps('t15', 40, 10000, 1000)
+q, qh = ci([r['stations'][0]['Lq'] for r in R]); g, gh = ci([r['stations'][0]['help'] for r in R])
+check('T15 avg queue covers the Markov chain value', abs(q - lq) <= qh, f'{q:.4f} +/- {qh:.4f}, exact {lq:.4f}')
+check('T15 avg helper lanes covers the Markov chain value', abs(g - hp) <= gh, f'{g:.4f} +/- {gh:.4f}, exact {hp:.4f}')
+
+# T16: limits hold and no helper is stranded, with breaks, walks, retests and a shared pool under load
+for name in ('t16a', 't16b'):
+    R = reps(name, 10, 1e6, 0, log=True)
+    bad, peak, calls = [], [0, 0], 0
+    for r in R:
+        lanes, out, brk, busy, prev = [set(), set()], 0, 0, [set(), set()], 0.0
+        for row in r['log']:
+            t, code, node = row[0], row[1], row[3] - 2      # stations A, B are nodes 2, 3
+            if t < prev: bad.append('time order')
+            prev = t
+            if code == 16: lanes[node].add(row[4]); peak[node] = max(peak[node], len(lanes[node])); calls += 1
+            if code == 17: lanes[node].remove(row[4])
+            if code == 2 and node in (0, 1):
+                if row[4] in busy[node] or (row[4] >= (3, 2)[node] and row[4] not in lanes[node]): bad.append(f'lane {row}')
+                busy[node].add(row[4])
+            if code == 3 and node in (0, 1): busy[node].discard(row[4])
+            if code == 8 and row[4] >= (3, 2)[node]: bad.append('helper lane took a station break')
+            if code == 12: out += 1
+            if code == 13: out -= 1
+            if code in (14, 15): brk += 1 if code == 14 else -1
+            if out + brk > 3: bad.append(f'{out} out, {brk} on break')
+        if out or any(lanes): bad.append(f'stranded {out} {lanes}')
+        if r['summary']['exited'] != 500: bad.append(r['summary'])
+    check(f'T16 {name[-1]}: lane and pool limits hold, everyone finishes, every helper goes back', not bad and peak == [2, 2] and calls > 100,
+          str(bad[:3]) if bad else f'{calls} helper lanes opened, peak {peak}')
 
 sys.exit(0 if ok else 1)
